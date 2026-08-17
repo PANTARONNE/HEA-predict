@@ -1,0 +1,18 @@
+{
+  "adsorbate": "N",
+  "adsorption_energy_eV": Infinity,
+  "config_id": "Cu14Mo6Ni13W18Zn13_N_site_0015",
+  "energy_status": "adsorbate_moved_too_far",
+  "initial_cif": "00_initial_adsorbate.cif",
+  "notes": "auto: adsorbate moved too far; assigned +inf; E_slab=-398.81153259 eV, E_ref=-8.3177 eV",
+  "relaxation_validation": {
+    "adsorbate_displacements_A": [
+      4.069876515641369
+    ],
+    "max_adsorbate_displacement_A": 4.069876515641369,
+    "max_allowed_adsorbate_displacement_A": 2.0
+  },
+  "relaxed_cif": "01_relaxed_adsorbate.cif",
+  "site_id": "site_0015",
+  "surface_id": "Cu14Mo6Ni13W18Zn13"
+}

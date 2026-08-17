@@ -1,0 +1,18 @@
+{
+  "adsorbate": "N",
+  "adsorption_energy_eV": -1.4494619899999766,
+  "config_id": "Co19Mo9Ni17W9Zn10_N_site_0006",
+  "energy_status": "computed",
+  "initial_cif": "00_initial_adsorbate.cif",
+  "notes": "auto: E_slab=-423.16122263 eV, E_ref=-8.3177 eV",
+  "relaxation_validation": {
+    "adsorbate_displacements_A": [
+      0.21461416154272236
+    ],
+    "max_adsorbate_displacement_A": 0.21461416154272236,
+    "max_allowed_adsorbate_displacement_A": 2.0
+  },
+  "relaxed_cif": "01_relaxed_adsorbate.cif",
+  "site_id": "site_0006",
+  "surface_id": "Co19Mo9Ni17W9Zn10"
+}

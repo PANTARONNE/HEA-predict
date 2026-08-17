@@ -1,0 +1,47 @@
+{
+  "composition": [
+    {
+      "atom_count": 15,
+      "element": "Cu"
+    },
+    {
+      "atom_count": 5,
+      "element": "Ga"
+    },
+    {
+      "atom_count": 15,
+      "element": "Ni"
+    },
+    {
+      "atom_count": 21,
+      "element": "W"
+    },
+    {
+      "atom_count": 8,
+      "element": "Zn"
+    }
+  ],
+  "created_at": "2026-08-07T22:34:34+00:00",
+  "files": {
+    "atom_grid": "metadata/atom_grid.npy",
+    "fcc_sites": "metadata/fcc_sites.jsonl",
+    "initial_cif": "structures/00_initial_sqs.cif",
+    "relaxed_cif": "structures/01_relaxed_slab.cif",
+    "site_grid": "metadata/site_grid.npy",
+    "top_atoms": "metadata/top_atoms.jsonl"
+  },
+  "generation": {
+    "method": "sqs",
+    "n_sites": 64,
+    "random_ratios": false,
+    "seed": 42,
+    "size": [
+      4,
+      4,
+      4
+    ],
+    "vacuum": 15.0
+  },
+  "surface_id": "Cu15Ga5Ni15W21Zn8",
+  "total_energy_eV": -398.69636171
+}

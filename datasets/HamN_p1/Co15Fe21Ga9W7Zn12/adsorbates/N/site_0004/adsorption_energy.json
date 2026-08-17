@@ -1,0 +1,11 @@
+{
+  "adsorbate": "N",
+  "adsorption_energy_eV": null,
+  "config_id": "Co15Fe21Ga9W7Zn12_N_site_0004",
+  "energy_status": "empty",
+  "initial_cif": "00_initial_adsorbate.cif",
+  "notes": "",
+  "relaxed_cif": "01_relaxed_adsorbate.cif",
+  "site_id": "site_0004",
+  "surface_id": "Co15Fe21Ga9W7Zn12"
+}

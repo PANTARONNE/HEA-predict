@@ -1,0 +1,18 @@
+{
+  "adsorbate": "N",
+  "adsorption_energy_eV": -0.06349900999998859,
+  "config_id": "Co6Cu17Fe18Ni17Sn6_N_site_0015",
+  "energy_status": "computed",
+  "initial_cif": "00_initial_adsorbate.cif",
+  "notes": "auto: E_slab=-345.42796581 eV, E_ref=-8.3177 eV",
+  "relaxation_validation": {
+    "adsorbate_displacements_A": [
+      0.3606494219786526
+    ],
+    "max_adsorbate_displacement_A": 0.3606494219786526,
+    "max_allowed_adsorbate_displacement_A": 2.0
+  },
+  "relaxed_cif": "01_relaxed_adsorbate.cif",
+  "site_id": "site_0015",
+  "surface_id": "Co6Cu17Fe18Ni17Sn6"
+}

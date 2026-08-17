@@ -1,0 +1,18 @@
+{
+  "adsorbate": "N",
+  "adsorption_energy_eV": 0.20165671999995816,
+  "config_id": "Fe25Ga10Mo7Ni10Zn12_N_site_0002",
+  "energy_status": "computed",
+  "initial_cif": "00_initial_adsorbate.cif",
+  "notes": "auto: E_slab=-355.7226525 eV, E_ref=-8.3177 eV",
+  "relaxation_validation": {
+    "adsorbate_displacements_A": [
+      0.34133070685922673
+    ],
+    "max_adsorbate_displacement_A": 0.34133070685922673,
+    "max_allowed_adsorbate_displacement_A": 2.0
+  },
+  "relaxed_cif": "01_relaxed_adsorbate.cif",
+  "site_id": "site_0002",
+  "surface_id": "Fe25Ga10Mo7Ni10Zn12"
+}

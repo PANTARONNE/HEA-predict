@@ -1,0 +1,18 @@
+{
+  "adsorbate": "N",
+  "adsorption_energy_eV": -0.436685120000023,
+  "config_id": "Co16Cu12Fe5Ga14Zn17_N_site_0013",
+  "energy_status": "computed",
+  "initial_cif": "00_initial_adsorbate.cif",
+  "notes": "auto: E_slab=-238.8211893 eV, E_ref=-8.3177 eV",
+  "relaxation_validation": {
+    "adsorbate_displacements_A": [
+      1.1200802591852126
+    ],
+    "max_adsorbate_displacement_A": 1.1200802591852126,
+    "max_allowed_adsorbate_displacement_A": 2.0
+  },
+  "relaxed_cif": "01_relaxed_adsorbate.cif",
+  "site_id": "site_0013",
+  "surface_id": "Co16Cu12Fe5Ga14Zn17"
+}

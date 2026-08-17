@@ -1,0 +1,18 @@
+{
+  "adsorbate": "N",
+  "adsorption_energy_eV": -0.44975583999996793,
+  "config_id": "Cu14Mo6Ni13W18Zn13_N_site_0016",
+  "energy_status": "computed",
+  "initial_cif": "00_initial_adsorbate.cif",
+  "notes": "auto: E_slab=-398.81153259 eV, E_ref=-8.3177 eV",
+  "relaxation_validation": {
+    "adsorbate_displacements_A": [
+      0.19475760375438486
+    ],
+    "max_adsorbate_displacement_A": 0.19475760375438486,
+    "max_allowed_adsorbate_displacement_A": 2.0
+  },
+  "relaxed_cif": "01_relaxed_adsorbate.cif",
+  "site_id": "site_0016",
+  "surface_id": "Cu14Mo6Ni13W18Zn13"
+}

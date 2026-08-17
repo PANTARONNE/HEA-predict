@@ -1,0 +1,18 @@
+{
+  "adsorbate": "N",
+  "adsorption_energy_eV": -1.245749020000007,
+  "config_id": "Co13Ga3Ni15W18Zn15_N_site_0008",
+  "energy_status": "computed",
+  "initial_cif": "00_initial_adsorbate.cif",
+  "notes": "auto: E_slab=-399.16235446 eV, E_ref=-8.3177 eV",
+  "relaxation_validation": {
+    "adsorbate_displacements_A": [
+      1.4858869477253362
+    ],
+    "max_adsorbate_displacement_A": 1.4858869477253362,
+    "max_allowed_adsorbate_displacement_A": 2.0
+  },
+  "relaxed_cif": "01_relaxed_adsorbate.cif",
+  "site_id": "site_0008",
+  "surface_id": "Co13Ga3Ni15W18Zn15"
+}
