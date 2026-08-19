@@ -1,0 +1,74 @@
+# Coordinate baseline: element identities + periodic inter-atomic distances.
+
+seed: 42
+
+data:
+  root: datasets/HamN_p1
+  adsorbate: N
+  require_site_metadata: true
+  energy_key: adsorption_energy_eV
+  drop_nonfinite_labels: true
+  # 1 = metadata-defined topmost 16 atoms. Larger values append lower layers.
+  n_surface_layers: 1
+
+graph:
+  # Minimum-image periodicity in fractional x/y only; slab-normal z is open.
+  pbc: [true, true, false]
+  distance_cutoff: 5.0
+  k_min: 3
+  k_max: 12
+  n_rbf: 50
+  smooth_cutoff: true
+  # Nine-element one-hot is zero-padded to 50 for encoder/parameter parity.
+  node_feature_dim: 50
+
+normalize:
+  # Categorical one-hot and bounded RBF features are left in native scale.
+  standardize_node: false
+  standardize_edge: false
+  energy: standardize
+  eps: 1.0e-6
+
+model:
+  hidden_dim: 64
+  n_mpnn_layers: 3
+  activation: silu
+  aggr: sum
+  dropout: 0.1
+  norm: layernorm
+  pool: sum_max
+
+optim:
+  optimizer: adamw
+  weight_decay: 1.0e-5
+  grad_clip: 5.0
+  epochs: 500
+  scheduler: cosine
+  warmup_epochs: 10
+
+supervised:
+  # Matches the existing Hamiltonian from-scratch CV run.
+  backbone_lr: 1.0e-4
+  head_lr: 1.0e-3
+  huber_delta: 1.0
+
+split:
+  scheme: slab_grouped_kfold
+  n_folds: 5
+
+train:
+  early_stopping_patience: 50
+  early_stopping_metric: val_mae
+  seeds: [0, 1, 2]
+
+wandb:
+  mode: online
+  project: hea-predict
+  entity: null
+  tags: [coordinate, element-distance, supervised]
+
+runtime:
+  device: cuda
+  num_workers: 0
+  batch_size: 2
+  log_dir: ./coord_runs

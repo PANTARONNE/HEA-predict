@@ -1,0 +1,193 @@
+"""Graph construction from raw slab Hamiltonian tensors.
+
+Two transforms live here:
+  1. spin_transform: up/down -> (avg, spin) channels (MODEL_DESIGN 4.3).
+  2. hamiltonian_cutoff: filter edges by inter-atomic Frobenius strength s_ij,
+     enforcing k_min/k_max and paired reverse-edge preservation (5.2).
+
+All functions operate on numpy arrays and return numpy arrays; conversion to
+torch/PyG happens in dataset.py.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+
+def spin_transform(h_updown: np.ndarray) -> np.ndarray:
+    """[..., 2, 5, 5] up/down -> [..., 2, 5, 5] (avg, spin).
+
+    avg  = (up + down) / 2
+    spin = (up - down) / 2
+    """
+    up = h_updown[..., 0, :, :]
+    dn = h_updown[..., 1, :, :]
+    avg = 0.5 * (up + dn)
+    spin = 0.5 * (up - dn)
+    return np.stack([avg, spin], axis=-3)
+
+
+def edge_strength(edge_h_updown: np.ndarray) -> np.ndarray:
+    """Combined Frobenius strength s_ij per edge from up/down blocks.
+
+    s_ij = sqrt( (||H_up||_F^2 + ||H_dn||_F^2) / (2 * 25) )
+    """
+    up = edge_h_updown[:, 0, :, :]
+    dn = edge_h_updown[:, 1, :, :]
+    num = (up ** 2).sum(axis=(1, 2)) + (dn ** 2).sum(axis=(1, 2))
+    return np.sqrt(num / (2.0 * 25.0))
+
+
+def _pair_key(edge_index: np.ndarray, edge_shift: np.ndarray):
+    """Canonical undirected key for pairing (i,j,R) with (j,i,-R)."""
+    src, dst = edge_index[0], edge_index[1]
+    keys = []
+    for e in range(edge_index.shape[1]):
+        i, j = int(src[e]), int(dst[e])
+        R = tuple(int(x) for x in edge_shift[e])
+        a = (i, j, R)
+        b = (j, i, tuple(-x for x in R))
+        keys.append(min(a, b))
+    return keys
+
+
+def hamiltonian_cutoff(
+    edge_index: np.ndarray,
+    edge_shift: np.ndarray,
+    edge_h_updown: np.ndarray,
+    tau_H: float = 0.0,
+    k_min: int = 3,
+    k_max: int = 12,
+    keep_reverse_pairs: bool = True,
+) -> np.ndarray:
+    """Return a boolean mask over edges to keep.
+
+    When keep_reverse_pairs is True, selection operates at the granularity of
+    Hermitian pair-groups {(i,j,R),(j,i,-R)} so that partners always share a
+    fate. This keeps periodic Hermitian symmetry intact while enforcing:
+      - keep pairs whose strength s_ij > tau_H;
+      - each node participates in >= k_min kept pairs (fill strongest if short);
+      - each node participates in <= k_max kept pairs (drop weakest if over).
+    Because keeping a pair gives *both* endpoints an out-edge, enforcing k_min
+    at node level cannot leave any node isolated.
+    """
+    E = edge_index.shape[1]
+    s = edge_strength(edge_h_updown)
+
+    if not keep_reverse_pairs:
+        keep = s > tau_H
+        return _enforce_degree_directed(edge_index, s, keep, k_min, k_max)
+
+    # ---- pair-group granularity ----
+    keys = _pair_key(edge_index, edge_shift)
+    groups: dict = {}
+    for e, k in enumerate(keys):
+        groups.setdefault(k, []).append(e)
+    group_list = list(groups.values())
+    # per-group strength = max member strength; endpoints = the two nodes
+    grp_strength = np.array([max(s[e] for e in es) for es in group_list])
+    grp_nodes = [(_endpoints(edge_index, es)) for es in group_list]
+
+    keep_grp = grp_strength > tau_H
+
+    # k_min: ensure each node in >= k_min kept groups
+    n_nodes = int(edge_index.max()) + 1
+    order_by_node: dict = {}
+    for gi, (a, b) in enumerate(grp_nodes):
+        order_by_node.setdefault(a, []).append(gi)
+        order_by_node.setdefault(b, []).append(gi)
+    for node, gis in order_by_node.items():
+        gis_sorted = sorted(gis, key=lambda g: -grp_strength[g])
+        kept = [g for g in gis_sorted if keep_grp[g]]
+        for g in gis_sorted:
+            if len([x for x in gis if keep_grp[x]]) >= k_min:
+                break
+            keep_grp[g] = True
+
+    # k_max: cap each node's kept groups to the strongest k_max
+    for node, gis in order_by_node.items():
+        kept = sorted([g for g in gis if keep_grp[g]], key=lambda g: -grp_strength[g])
+        for g in kept[k_max:]:
+            keep_grp[g] = False
+
+    keep = np.zeros(E, dtype=bool)
+    for gi, es in enumerate(group_list):
+        if keep_grp[gi]:
+            for e in es:
+                keep[e] = True
+    return keep
+
+
+def _endpoints(edge_index, es):
+    e = es[0]
+    return int(edge_index[0, e]), int(edge_index[1, e])
+
+
+def _enforce_degree_directed(edge_index, s, keep, k_min, k_max):
+    src = edge_index[0]
+    for node in np.unique(src):
+        e_ids = np.where(src == node)[0]
+        order = e_ids[np.argsort(-s[e_ids])]
+        kept = order[keep[order]]
+        if len(kept) < k_min:
+            for e in order:
+                if not keep[e]:
+                    keep[e] = True
+                    if int(keep[e_ids].sum()) >= k_min:
+                        break
+        elif len(kept) > k_max:
+            for e in kept[k_max:]:
+                keep[e] = False
+    return keep
+
+
+def resolve_tau_from_quantile(records, quantile: float) -> float:
+    """Compute an absolute tau_H from the given quantile of nonzero s_ij over
+    a set of SlabRecords (TRAIN fold only). quantile<=0 returns 0 (keep all)."""
+    if quantile <= 0.0:
+        return 0.0
+    strengths = []
+    for rec in records:
+        s = edge_strength(rec.edge_h)
+        strengths.append(s[s > 0])
+    if not strengths:
+        return 0.0
+    alls = np.concatenate(strengths)
+    return float(np.quantile(alls, quantile))
+
+
+def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
+                k_min: int = 3, k_max: int = 12, keep_reverse_pairs: bool = True):
+    """Produce model-ready numpy tensors from a SlabRecord.
+
+    Returns dict with:
+      node_x   [N, 2, 5, 5] (avg,spin) or [N, 2, 5, 5] up/down if spin_repr=up_down
+      edge_index [2, E'], edge_shift [E', 3], edge_x [E', 2, 5, 5]
+      site_anchor_index [M, 3], energy [M]
+    """
+    mask = hamiltonian_cutoff(
+        record.edge_index, record.edge_shift, record.edge_h,
+        tau_H=tau_H, k_min=k_min, k_max=k_max, keep_reverse_pairs=keep_reverse_pairs,
+    )
+    ei = record.edge_index[:, mask]
+    es = record.edge_shift[mask]
+    eh = record.edge_h[mask]
+
+    if spin_repr == "avg_spin":
+        node_x = spin_transform(record.node_h)
+        edge_x = spin_transform(eh)
+    elif spin_repr == "up_down":
+        node_x = record.node_h
+        edge_x = eh
+    else:
+        raise ValueError(f"unknown spin_repr {spin_repr}")
+
+    return {
+        "node_x": node_x.astype(np.float32),
+        "edge_index": ei.astype(np.int64),
+        "edge_shift": es.astype(np.int64),
+        "edge_x": edge_x.astype(np.float32),
+        "site_anchor_index": record.site_anchor_index.astype(np.int64),
+        "energy": record.energy.astype(np.float32),
+        "n_edges_kept": int(mask.sum()),
+        "n_edges_total": int(mask.shape[0]),
+    }

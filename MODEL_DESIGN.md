@@ -1,8 +1,10 @@
 # 基于自旋分辨 d 轨道 Hamiltonian 的 FCC(111) 高熵合金表面 N 吸附预测方案
 
+本文方案的模型、配置、训练入口和测试统一位于根目录 `hamModel/`。
+
 ## 1. 项目目标
 
-构建一个面向周期性 FCC(111) 高熵合金表面的图神经网络，在不显式输入原子类型和原子间距离数值的条件下，利用最表层原子的坐标以及原子内、原子间的自旋分辨 d 轨道 Hamiltonian，预测所有已给定 FCC hollow 位点对 N 原子的吸附稳定性与吸附能。
+构建一个面向周期性 FCC(111) 高熵合金表面的图神经网络，在不显式输入原子类型和原子间距离数值的条件下，利用最表层原子的坐标以及原子内、原子间的自旋分辨 d 轨道 Hamiltonian，预测所有已给定 FCC hollow 位点对 N 原子的吸附能。
 
 当前任务限定为：
 
@@ -18,7 +20,7 @@
 - 不把原子间距离作为模型的连续输入特征；
 - 坐标允许用于周期边界处理、hollow 位点检查、anchor 近邻归属以及必要的几何索引。
 
-稳定吸附位点的输出为标量吸附能；无法稳定吸附、原始标签为 `+INF` 的位点作为“不稳定”类别处理，不能直接参与回归损失。
+稳定吸附位点的输出为标量吸附能。极少数无法稳定吸附、原始标签为 `+INF` 的位点在数据审计阶段直接从数据集中剔除，不参与训练、验证或测试；因此本方案只保留有限吸附能标签的单头回归，不设稳定性分类头。
 
 ## 2. 当前模型选择
 
@@ -100,9 +102,9 @@ H_{ij}^{\uparrow,dd},H_{ij}^{\downarrow,dd}\in\mathbb{R}^{5\times5}.
 | `site_positions` | `[M, 3]` | 已提供的 FCC hollow 坐标 |
 | `site_anchor_index` | `[M, 3]` | 每个位点的三个原胞 anchor 索引 |
 | `site_anchor_shift` | `[M, 3, 3]` | 三个 anchor 的周期平移向量 |
-| `adsorption_energy_raw` | `[M]` | 有限吸附能或原始 `+INF` 标签 |
+| `adsorption_energy` | `[M]` | 有限吸附能标签（`+INF` 条目已在数据审计阶段剔除，不出现在此字段） |
 
-建议在完成数据校验后缓存 `H_avg`、`H_spin`、`stable_mask` 和有限的 `energy_target`，避免训练时重复进行不可审计的转换。
+建议在完成数据校验后缓存 `H_avg`、`H_spin` 和有限的 `energy_target`，避免训练时重复进行不可审计的转换。
 
 ## 4. Hamiltonian 预处理
 
@@ -171,7 +173,7 @@ H^{std}_{mn,c}=\frac{H_{mn,c}-\mu_{mn,c}}{\sigma_{mn,c}+\epsilon},
 
 标准化统计量只能从训练集计算，并随模型 checkpoint 一同保存。
 
-有限的吸附能标签也建议使用当前训练折的均值和标准差进行标准化；验证和测试预测反变换回 eV 后再计算指标。分类标签不做数值标准化。
+有限的吸附能标签也建议使用当前训练折的均值和标准差进行标准化；验证和测试预测反变换回 eV 后再计算指标。
 
 ## 5. 基于 Hamiltonian 的图构建
 
@@ -310,15 +312,13 @@ z_s=\operatorname{concat}\left(
 \right).
 \]
 
-共享表示后接两个预测头：
+共享表示后接单个能量回归头：
 
 \[
-a_s=\mathrm{MLP}_{stable}(z_s),\qquad p_s=\sigma(a_s),
-\qquad
-\widehat E_{\mathrm{ads},s}=\mathrm{MLP}_{energy}(z_s),
+\widehat E_{\mathrm{ads},s}=\mathrm{MLP}_{energy}(z_s).
 \]
 
-其中 `p_s` 表示能够稳定吸附的概率，能量头只对有限吸附能标签计算回归损失。当前 FCC hollow 不需要显式区分位点类型，因此首版只使用 `sum + max pooling`，不引入 site-query 节点。
+由于 `+INF` 位点已在数据审计阶段剔除，所有进入模型的位点都带有有限吸附能标签，直接对其计算回归损失。当前 FCC hollow 不需要显式区分位点类型，因此首版只使用 `sum + max pooling`，不引入 site-query 节点。
 
 ## 8. 自旋交换对称性
 
@@ -350,6 +350,97 @@ H^{\mathrm{spin}}\rightarrow-H^{\mathrm{spin}}.
 
 若该误差明显，应考虑显式满足自旋交换不变性的编码器。
 
+## 8.5 自监督预训练
+
+由于剔除 `+INF` 后仍只有约 800 个吸附能标签，而模型主干（node/edge encoder + 多层 MPNN）参数量相对偏大，监督信号相对稀缺。全部 50 个 slab 的所有原子和边（无标签，数量远大于位点标签）可用于自监督预训练（SSL），先把主干训成"化学环境表示"，再在稀缺标签上微调。
+
+### 8.5.1 总体设计
+
+```text
+阶段 1 (SSL 预训练):  全部训练 slab 的 Hamiltonian -> node/edge encoder + MPNN -> pretext 头
+阶段 2 (微调):        预训练权重 -> 同一主干 + energy 回归头 -> 有限吸附能标签
+```
+
+迁移规则：只有 node encoder、edge encoder、MPNN 主干在两个阶段间迁移；pretext 头与下游 energy 头各自独立，微调时丢弃 pretext 头、新建 energy 头。这样预训练学到的是可迁移的表示，而不是任何 pretext 专用映射。
+
+### 8.5.2 防泄漏协议
+
+SSL 必须服从与下游相同的 slab-grouped 无泄漏要求：
+
+- 严格方案（推荐）：预训练在每个 CV 折的训练 slab 上单独进行；标准化统计量 `μ/σ` 与 `τ_H` 只用该折训练 slab 计算，pretrain checkpoint 与该折绑定，绝不让 val/test slab 的 Hamiltonian 进入预训练。
+- 转导式方案（可选、需在论文中显式声明）：若把 SSL 视为 transductive（只用结构、不用标签），可在全部非 test slab 上预训练；结论稍弱但更省算力。默认走严格方案。
+- 最终锁定的约 10 个 test slab 在任何情况下都不参与预训练。
+
+### 8.5.3 核心 pretext：Masked Hamiltonian Modeling（MHM）
+
+这是主任务：遮住部分 Hamiltonian block，让模型从邻域重建，从而学到原子/边所处的化学环境结构。
+
+掩码策略：
+
+1. 随机选取比例 `ρ`（起始 15%）的边。对每条被选中的有向边 `(i,j,R)`，必须同时选中其 Hermitian 配对边 `(j,i,-R)`，否则破坏周期 Hermitian 对称（见第 4.2 节）。
+2. 被掩码边的输入 H block 替换为一个可学习的 `[MASK]` 向量（或置零并附加一个单独的 mask-flag 通道），再送入 edge encoder。
+3. 同理对比例 `ρ` 的节点掩码其 onsite block。
+4. 采用 BERT 式混合破坏：80% 替换为 `[MASK]`、10% 替换为随机另一 block、10% 保留原值，避免模型只学"检测被掩码的位置"。
+
+重建头与损失：MPNN 前向后，用一个 edge-level decoder 从两端节点表示与边上下文预测被掩码 block（50 维 = avg/spin × 5×5）：
+
+\[
+\widehat H_{ij}=\mathrm{Dec}_{edge}\big(x_i^{(L)},x_j^{(L)},h_R\big),\qquad
+\mathcal L_{MHM}^{edge}=\frac{1}{|\mathcal M|}\sum_{(i,j)\in\mathcal M}\big\|\widehat H_{ij}-H_{ij}^{std}\big\|_2^2 .
+\]
+
+关键点：重建不能看到被掩码 block 自身的输入（已被 `[MASK]` 真正替换），只能靠邻域相关性推断——这正是它学习化学环境的机制。onsite 掩码用一个 node decoder，重建时强制 Hermitian（预测上三角再对称回填）。onsite 与 edge 重建损失相加。
+
+物理依据：Hamiltonian block 之间存在强物理相关（晶场分裂、成键、交换分裂在邻域内彼此约束），MHM 让每个原子/边都获得稠密梯度，补上主干中间层与远离 anchor 的节点在下游任务中监督不足的缺口。
+
+### 8.5.4 支撑 pretext
+
+spin-swap 一致性（几乎零成本，建议与 MHM 一起做）：对同一 slab 生成原始视图与全局 up/down 交换视图（`H_avg→H_avg, H_spin→-H_spin`），要求节点表示一致：
+
+\[
+\mathcal L_{spin}=\frac1N\sum_i\big\|x_i^{(L)}(H^\uparrow,H^\downarrow)-x_i^{(L)}(H^\downarrow,H^\uparrow)\big\|_2^2 .
+\]
+
+这把第 8 节仅在验证期测量的 `Δ_spin` 变为训练期显式梯度，直接把已知自旋交换对称性刻进主干。
+
+对比学习（node-level InfoNCE，可选）：对每个 slab 生成两个增强视图，增强算子从"全局 spin swap、边 dropout（保留 `k_min`）、`H` 上加小高斯噪声、`τ_H` 轻微抖动"中随机组合；同一原子跨视图为正对，其余为负对：
+
+\[
+\mathcal L_{NCE}=-\sum_i\log\frac{\exp(\mathrm{sim}(z_i,z_i^+)/\tau)}{\sum_k\exp(\mathrm{sim}(z_i,z_k)/\tau)} .
+\]
+
+`z` 来自一个投影头（微调时丢弃）。需足够多负样本 + 投影头 + 温度 `τ`，防止表示塌缩。
+
+去噪 / 噪声预测（可选，与 MHM 互补）：对标准化后的 H block 加噪 `ε~N(0,σ²)`，让模型预测噪声本身；它作用在未掩码位置，与只作用在掩码位置的 MHM 形成覆盖互补。
+
+### 8.5.5 组合损失与训练配置
+
+\[
+\mathcal L_{SSL}=\mathcal L_{MHM}+\lambda_1\mathcal L_{spin}+\lambda_2\mathcal L_{NCE}(+\lambda_3\mathcal L_{denoise}).
+\]
+
+- 起始 `λ1=λ2=1`；建议用同方差不确定性自动加权（Kendall）省去手调；
+- 优化器 AdamW，lr `1e-3`，warmup + cosine decay，epoch 数远多于微调（因每步梯度稠密且样本量大）；
+- batch 可比微调更大；
+- 监控：MHM 重建 MSE 曲线、对比任务正负相似度 gap、`Δ_spin` 下降情况。
+
+### 8.5.6 微调协议
+
+1. 载入预训练的 encoder + MPNN，接上第 7.2 节的单个能量回归头；
+2. 分层学习率：主干用小 lr（如 `1e-4`），新头用大 lr（如 `1e-3`）；可选前几个 epoch 冻结主干只训头，再整体解冻；
+3. 标准化统计、`τ_H`、阈值仍只用该折训练 slab，且与预训练共用同一套统计。
+
+### 8.5.7 防捷径要点
+
+- 掩码位重建绝不能泄漏自身输入（`[MASK]` 必须真正替换，mask-flag 用单独通道）；
+- Hermitian 配对边成对掩码、onsite 重建强制对称，否则学到非物理解；
+- 标准化 `μ/σ` 只来自训练折，且预训练与微调共用同一套，避免 SSL 阶段偷看分布；
+- 对比学习加投影头 + 温度，防塌缩。
+
+### 8.5.8 落地顺序
+
+先做 MHM + spin 一致性 的最小 SSL（改动集中、物理最扎实），用 linear probe 确认特征有用；再加对比学习；去噪视增益决定是否保留。
+
 ## 9. 训练目标和数据划分
 
 ### 9.1 吸附能定义
@@ -362,57 +453,47 @@ E_{ads}=E_{slab+N}-E_{slab}-\frac{1}{2}E_{N_2}.
 
 模型输入来自对应清洁表面的最表层 Hamiltonian。所有标签必须使用相同的 N 覆盖度、超胞尺寸、N2 参考能、自旋设置和结构弛豫标准。
 
-无法稳定吸附的位点在原始数据中记为 `+INF`。读取数据时必须立即转换为：
+极少数无法稳定吸附的位点在原始数据中记为 `+INF`。由于该情况在实际数据集中占比很低，本方案在数据审计阶段直接剔除这些条目，使其不进入训练、验证或测试：
 
 ```text
-stable_mask = isfinite(E_ads)
-energy_target = E_ads if stable_mask else NaN/null
+finite_mask = isfinite(E_ads)
+# 仅保留 finite_mask 为真的位点；+INF 位点整体丢弃
+energy_target = E_ads[finite_mask]
 ```
 
-禁止把 IEEE `+INF` 直接送入标准化、MSE、MAE 或 Huber loss。模型采用共享主干、稳定性分类头和条件能量回归头：
+禁止把 IEEE `+INF` 送入标准化、MSE、MAE 或 Huber loss。剔除后，所有位点都带有有限标签，模型采用共享主干 + 单个能量回归头，损失为按 slab 等权的 Huber 回归：
 
 \[
 \mathcal L=
-\lambda_{cls}\,\mathrm{BCEWithLogits}(a_s,y_s^{stable})+
-\lambda_{reg}\,
-\frac{\sum_s y_s^{stable}\,
-\mathrm{Huber}(\widehat E_s,E_s)}
-{\sum_s y_s^{stable}+\epsilon}.
+\frac{1}{|\mathcal S|}\sum_{s\in\mathcal S}
+\mathrm{Huber}(\widehat E_s,E_s),
 \]
 
-首版使用 `lambda_cls = lambda_reg = 1`，再根据两个任务的验证集损失尺度调整。若稳定/不稳定类别明显失衡，分类损失使用 class weight 或 focal loss。每个 slab 在总损失中等权，避免有效位点数量差异主导训练。
+其中 `S` 为该 batch 中所有有限标签位点。每个 slab 在总损失中等权，避免有效位点数量差异主导训练。
 
-推理接口应优先返回：
+推理接口返回：
 
 ```text
-stable_probability, predicted_energy_if_stable
+predicted_energy
 ```
 
-分类阈值由验证集选择。如果下游格式必须使用 `+INF`，只在输出后处理阶段将判为不稳定的位点映射为 `+INF`，模型内部始终使用有限数值。
+由于 `+INF` 条目已从数据集中剔除，本方案不再包含稳定性分类头，也不再输出稳定性概率。若上游导出的 `+INF` 比例在后续数据中显著上升，应回到"稳定性分类 + 条件回归"多任务设计重新评估，而不是继续沿用纯回归。
 
 ### 9.2 数据划分
 
 禁止随机按位点划分训练集与测试集，因为同一 slab 上的位点共享大量节点和 Hamiltonian 信息，会产生数据泄漏。
 
-当前数据约有 50 个 slab、每个 slab 约 16 个 FCC hollow 位点，总标签约 800 个。禁止随机按位点划分；至少应按完整 slab 分组：
+当前数据约有 50 个 slab、每个 slab 约 16 个 FCC hollow 位点，剔除极少数 `+INF` 条目后总标签接近 800 个。禁止随机按位点划分；至少应按完整 slab 分组：
 
 ```text
 train slabs / validation slabs / test slabs
 ```
 
-由于 slab 数量较少，推荐采用按 slab 分组的 5-fold cross-validation，并尽量平衡每折中的稳定/不稳定位点比例。如果需要独立最终测试集，应先锁定约 10 个完整 slab，剩余约 40 个 slab 用于分组交叉验证和超参数选择。测试集在所有超参数确定前不得参与标准化统计、阈值选择或 early stopping。
+由于 slab 数量较少，推荐采用按 slab 分组的 5-fold cross-validation。如果需要独立最终测试集，应先锁定约 10 个完整 slab，剩余约 40 个 slab 用于分组交叉验证和超参数选择。测试集在所有超参数确定前不得参与标准化统计、SSL 预训练、阈值选择或 early stopping。
 
 ## 10. 评估指标
 
-稳定性分类指标：
-
-- ROC-AUC；
-- PR-AUC；
-- balanced accuracy；
-- F1、precision 和 recall；
-- confusion matrix。
-
-有限能量标签上的回归指标：
+回归指标（在全部有限能量标签上计算）：
 
 - MAE，单位 eV；
 - RMSE，单位 eV；
@@ -425,10 +506,11 @@ train slabs / validation slabs / test slabs
 
 - 同一 slab 内位点能量排序的 Spearman 相关系数；
 - 最稳定吸附位点 top-k 命中率；
-- 同一 slab 中最优稳定位点的识别准确率；
+- 同一 slab 中最优位点的识别准确率；
 - 全局 spin-up/down 交换前后的预测差；
 - 不同 Hamiltonian cutoff 下的稳定性；
-- 图中孤立节点比例和平均节点度。
+- 图中孤立节点比例和平均节点度；
+- SSL 预训练特征的 linear-probe 回归精度与从零训练的对照。
 
 ## 11. 必要消融实验
 
@@ -442,7 +524,7 @@ train slabs / validation slabs / test slabs
 6. 2、3、4、6 层 message passing；
 7. 是否进行全局自旋交换增强；
 8. 普通 MPNN 与不使用 message passing 的局部三原子基线；
-9. 单纯删除 `+INF` 样本与“分类 + 条件回归”多任务方案。
+9. 从零训练与 SSL 预训练 + 微调，并在 25%/50%/100% 标签下比较数据效率。
 
 这些实验用于回答三个核心问题：
 
@@ -466,7 +548,7 @@ train slabs / validation slabs / test slabs
 - 是否存在重复 hollow 位点；
 - 每个 slab 的图是否存在异常孤立节点；
 - 自旋分裂是否与体系磁性预期一致；
-- `+INF` 是否只出现在目标标签中，并在读取后正确转换成 `stable_mask`；
+- `+INF` 是否只出现在目标标签中，统计其占比并确认已在审计阶段全部剔除、不进入任何数据划分；
 - 每折训练、验证和测试 slab 是否完全不重叠。
 
 建议把数据检查结果保存为独立报告，任何违反硬性条件的样本都不进入训练。
@@ -487,8 +569,8 @@ train slabs / validation slabs / test slabs
 2. 实现 Hamiltonian cutoff 图；
 3. 实现 3 层 residual MPNN；
 4. 实现三 anchor 的 sum+max pooling；
-5. 实现稳定性分类头和带 mask 的 Huber 回归头；
-6. 使用分组 5-fold CV 评估分类、回归和按 slab 指标。
+5. 实现单个能量回归头（Huber loss，仅有限标签）；
+6. 使用分组 5-fold CV 评估回归和按 slab 指标。
 
 ### 阶段 C：磁性与结构优化
 
@@ -497,6 +579,13 @@ train slabs / validation slabs / test slabs
 3. 搜索 `tau_H`、层数和 hidden dimension；
 4. 比较硬 cutoff 与连续 Hamiltonian gate；
 5. 根据消融结果决定是否引入显式自旋交换不变编码。
+
+### 阶段 C+：自监督预训练（见第 8.5 节）
+
+1. 实现 masked Hamiltonian modeling 与 spin-swap 一致性两个 pretext；
+2. 在每个 CV 折的训练 slab 上预训练主干；
+3. 用 linear probe 与端到端微调对照从零训练；
+4. 视增益决定是否加入对比学习或去噪 pretext。
 
 ### 阶段 D：模型升级判据
 
@@ -518,7 +607,7 @@ train slabs / validation slabs / test slabs
 5. 周期 Hamiltonian 已带晶胞平移索引；
 6. 只预测数据集中已提供坐标的 FCC hollow，不提供额外位点类型标签；
 7. 吸附物为 N，输入为清洁表面 Hamiltonian，目标为弛豫后的吸附能；
-8. 原始 `+INF` 表示无法稳定吸附，使用稳定性分类和有限标签条件回归；
+8. 原始 `+INF` 表示无法稳定吸附，因占比极低直接从数据集剔除，只对有限标签做单头回归；
 9. 当前约 50 个 slab、每个 slab 约 16 个位点；
 10. 位点采用三个 anchor 的简单 `sum + max pooling`。
 
@@ -528,7 +617,7 @@ train slabs / validation slabs / test slabs
 - 所有 slab 的表面法向、面内晶胞方向和轨道坐标系一致；
 - `H_ji(R) = H_ij(-R)^dagger` 的周期 Hermitian 关系；
 - N 覆盖度、超胞尺寸、N2 参考能和弛豫收敛标准一致；
-- “无法稳定吸附”的物理判据一致，例如弛豫后迁移到其他位点或脱附可记为不稳定；单纯电子/离子步未收敛属于无效或缺失数据，默认应排除，不能直接作为不稳定标签；
+- “无法稳定吸附”的物理判据一致，例如弛豫后迁移到其他位点或脱附可记为不稳定并剔除；单纯电子/离子步未收敛属于无效或缺失数据，同样排除，不能混入有限标签；
 - 不同 slab 的初始磁矩设置和最终磁态经过一致性检查。
 
 ## 15. 当前方案摘要
@@ -541,7 +630,10 @@ train slabs / validation slabs / test slabs
 + 自旋分辨 d-only onsite/inter-site Hamiltonian
         |
         v
-统一能量参考、Hermitian 检查、训练集通道标准化
+统一能量参考、Hermitian 检查、训练集通道标准化、剔除 +INF 位点
+        |
+        v
+[可选] 自监督预训练（masked Hamiltonian modeling + spin-swap 一致性）
         |
         v
 H_ii(avg, spin) -> Node MLP
@@ -554,11 +646,10 @@ H_ij(avg, spin) -> Hamiltonian cutoff + Edge MLP
 每个 hollow 的三个 anchor 原子 sum+max pooling
         |
         v
-stable head -> stable probability
-+ masked energy head -> adsorption energy if stable
+energy head -> adsorption energy (Huber 回归)
 ```
 
-该方案不显式输入元素类型和距离特征，保留完整 d 轨道矩阵元及其自旋信息，并通过按 slab 分组交叉验证、全局自旋交换增强、`+INF` 掩码多任务学习和必要消融实验控制数据泄漏与模型偏差。
+该方案不显式输入元素类型和距离特征，保留完整 d 轨道矩阵元及其自旋信息，并通过按 slab 分组交叉验证、全局自旋交换增强、剔除 `+INF` 位点后的单头回归、自监督预训练和必要消融实验控制数据泄漏与模型偏差。
 
 ## 16. 实施交付物
 
@@ -570,26 +661,27 @@ stable head -> stable probability
 4. 仅使用训练折统计量的特征与目标标准化模块；
 5. Hamiltonian cutoff 构图和图统计报告；
 6. 节点/边 MLP、残差 MPNN、`sum + max` pooling；
-7. 稳定性分类与 masked energy regression 双头模型；
-8. slab-grouped 数据划分和 5-fold CV 训练脚本；
-9. 分类、回归、位点排序和自旋交换一致性评估脚本；
-10. 配置文件、随机种子、checkpoint、训练日志及消融实验记录。
+7. 单头能量回归模型（Huber loss）；
+8. 自监督预训练模块（masked Hamiltonian modeling + spin-swap 一致性）及微调脚本；
+9. slab-grouped 数据划分和 5-fold CV 训练脚本；
+10. 回归、位点排序、自旋交换一致性和 SSL linear-probe 评估脚本；
+11. 配置文件、随机种子、checkpoint、训练日志及消融实验记录。
 
 ## 17. 首版验收标准
 
 在讨论模型精度之前，首版实现必须满足以下正确性条件：
 
-- 数据加载后没有输入 NaN/Inf，原始 `+INF` 已全部转换为分类标签和回归 mask；
+- 数据加载后没有输入 NaN/Inf，原始 `+INF` 位点已全部从数据集中剔除、不出现在任何划分中；
 - 训练、验证和测试之间没有 slab 重叠；
 - 所有 onsite、周期边、反向边和轨道下标通过单元测试；
 - 对每个 slab，全局交换 up/down 后标签不变，模型预测差被记录；
 - 每个 FCC hollow 恰好关联三个正确的周期 anchor；
-- 标准化与 `tau_H` 只使用当前训练折数据确定；
-- 回归指标只在有限标签上计算，分类指标在全部位点上计算；
+- 标准化、SSL 预训练与 `tau_H` 只使用当前训练折数据确定；
+- 回归指标在全部有限标签上计算；
 - 模型能够在一个小数据子集上过拟合，证明数据流、mask 和梯度链路正确；
 - 至少完成局部三原子基线和完整 MPNN 的对照。
 
-具体 MAE 或分类阈值不在没有基线结果时预先设定。首轮目标是获得无泄漏、可复现的 5-fold CV 基线，再据此设定工程验收阈值。
+具体 MAE 阈值不在没有基线结果时预先设定。首轮目标是获得无泄漏、可复现的 5-fold CV 基线，再据此设定工程验收阈值。
 
 ## 18. OpenMX 参考
 

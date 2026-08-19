@@ -1,0 +1,43 @@
+"""SSL pretraining loop: MHM + spin-swap consistency."""
+from __future__ import annotations
+
+import torch
+from torch_geometric.loader import DataLoader
+
+from ..ssl.pretrain_model import SSLModel
+from .schedulers import build_lr_scheduler
+
+
+def pretrain(ssl_model: SSLModel, train_loader, cfg, device, wandb_run=None):
+    scfg = cfg["ssl"]
+    ocfg = cfg["optim"]
+    opt = torch.optim.AdamW(ssl_model.parameters(), lr=ocfg["lr"],
+                            weight_decay=cfg["optim"]["weight_decay"])
+    sched = build_lr_scheduler(opt, cfg)
+    lam_spin = scfg["lambda_spin"]
+    grad_clip = ocfg["grad_clip"]
+    gen = torch.Generator().manual_seed(cfg["seed"])
+
+    ssl_model.train()
+    for epoch in range(ocfg["epochs"]):
+        epoch_lr = opt.param_groups[0]["lr"]
+        agg = {"mhm_edge": 0.0, "mhm_node": 0.0, "spin": 0.0, "total": 0.0}
+        for data in train_loader:
+            data = data.to(device)
+            opt.zero_grad()
+            mhm = ssl_model.forward_mhm(data, generator=gen)
+            l_spin = ssl_model.forward_spin_consistency(data)
+            loss = mhm["mhm_edge"] + mhm["mhm_node"] + lam_spin * l_spin
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(ssl_model.parameters(), grad_clip)
+            opt.step()
+            agg["mhm_edge"] += float(mhm["mhm_edge"])
+            agg["mhm_node"] += float(mhm["mhm_node"])
+            agg["spin"] += float(l_spin)
+            agg["total"] += float(loss)
+        sched.step()
+        n = len(train_loader)
+        if wandb_run:
+            wandb_run.log({**{f"pretrain_{k}": v / n for k, v in agg.items()},
+                           "pretrain_lr": epoch_lr}, step=epoch)
+    return ssl_model

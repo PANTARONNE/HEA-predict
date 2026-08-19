@@ -1,0 +1,14 @@
+defaults: base.yaml
+
+stage: coordinate_supervised_holdout
+
+split:
+  scheme: slab_grouped_holdout
+  train_ratio: 0.8
+  val_ratio: 0.1
+  test_ratio: 0.1
+  seed: 42
+  cache_path: ./coord_runs/splits/holdout_80_10_10_seed42.json
+
+wandb:
+  tags: [coordinate, element-distance, supervised, holdout]

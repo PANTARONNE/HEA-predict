@@ -1,0 +1,9 @@
+# Training outputs (checkpoints, metrics, wandb local files)
+runs/
+coord_runs/
+wandb/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
