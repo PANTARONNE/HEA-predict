@@ -12,11 +12,11 @@ Examples
 --------
 Coordinate baseline::
 
-    python plot_cv_predictions.py coord_runs/coord_cv_20260819_122429
+    python plot_cv_predictions.py runs/coordinate/cv_20260820_122429
 
 Hamiltonian experiment with optional PDF and CSV output::
 
-    python plot_cv_predictions.py runs/cv_20260819_164331 --pdf --csv
+    python plot_cv_predictions.py runs/hamiltonian/cv_20260820_164331 --pdf --csv
 """
 
 from __future__ import annotations
@@ -190,14 +190,10 @@ def load_json(path: Path) -> dict:
 def detect_model_kind(cfg: dict, requested: str) -> str:
     if requested != "auto":
         return requested
-    graph_cfg = cfg.get("graph", {})
-    if "distance_cutoff" in graph_cfg and "n_rbf" in graph_cfg:
-        return "coordinate"
-    if "spin_repr" in graph_cfg and "tau_H_quantile" in graph_cfg:
-        return "hamiltonian"
-    raise ValueError(
-        "Could not detect model kind from config.json; pass --model-kind explicitly"
-    )
+    variant = cfg.get("variant")
+    if variant in {"coordinate", "hamiltonian"}:
+        return variant
+    raise ValueError("config.json has no supported variant; pass --model-kind explicitly")
 
 
 def resolve_data_root(raw_root: str | Path) -> Path:
@@ -249,14 +245,14 @@ def build_dataset(
     checkpoint: dict,
 ):
     if model_kind == "coordinate":
-        from coordModel.coordhea.data.dataset import CoordSlabDataset
-        from coordModel.coordhea.data.normalize import CoordStandardizer
+        from heaPredict.data.coordinate.dataset import CoordSlabDataset
+        from heaPredict.data.coordinate.normalize import CoordStandardizer
 
-        dataset = CoordSlabDataset(slab_dirs, cfg)
+        dataset = CoordSlabDataset(slab_dirs, cfg, tau_H=float(checkpoint.get("tau_H", 0.0)))
         standardizer = CoordStandardizer.from_state_dict(checkpoint["standardizer"])
     else:
-        from hamModel.hea.data.dataset import SlabDataset
-        from hamModel.hea.data.normalize import Standardizer
+        from heaPredict.data.hamiltonian.dataset import SlabDataset
+        from heaPredict.data.hamiltonian.normalize import Standardizer
 
         if "tau_H" not in checkpoint:
             raise KeyError("Hamiltonian checkpoint does not contain fold-specific tau_H")
@@ -271,14 +267,9 @@ def build_dataset(
 
 
 def build_model(model_kind: str, cfg: dict, checkpoint: dict, device: torch.device):
-    if model_kind == "coordinate":
-        from coordModel.coordhea.models.backbone import CoordEnergyModel
+    from heaPredict.models.backbone import EnergyModel
 
-        model = CoordEnergyModel(cfg)
-    else:
-        from hamModel.hea.models.backbone import HEAEnergyModel
-
-        model = HEAEnergyModel(cfg)
+    model = EnergyModel(cfg)
     model.load_state_dict(checkpoint["model"], strict=True)
     model.to(device)
     model.eval()
