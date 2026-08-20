@@ -5,15 +5,27 @@ from pathlib import Path
 
 import numpy as np
 
-from hamModel.hea.data.slab_reader import discover_slabs as discover_hamiltonian_slabs
+from hamModel.hea.data.slab_reader import (
+    discover_slabs as discover_hamiltonian_slabs,
+    read_slab as read_hamiltonian_slab,
+)
 from hamModel.hea.data.splits import slab_grouped_kfold
+from hamModel.hea.graph.build import build_topology as build_hamiltonian_topology
 from hamModel.hea.utils.config import load_config
+from coordModel.coordhea.data.dataset import CoordSlabDataset
 from coordModel.coordhea.data.slab_reader import discover_slabs, read_slab
-from coordModel.coordhea.graph.build import build_graph, periodic_displacement
+from coordModel.coordhea.graph.build import (
+    build_graph,
+    periodic_displacement,
+    periodic_edge_displacements,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2] / "datasets" / "HamN_p1"
 CFG = load_config(Path(__file__).resolve().parents[1] / "configs" / "train_cv.yaml")
+HAM_GRAPH_CFG = load_config(
+    Path(__file__).resolve().parents[1] / "configs" / "train_cv_ham_graph.yaml"
+)
 
 
 def _first_directory():
@@ -100,3 +112,45 @@ def test_distances_are_translation_invariant():
     assert np.array_equal(original_graph["edge_shift"], translated_graph["edge_shift"])
     assert np.allclose(original_graph["edge_distance"], translated_graph["edge_distance"])
     assert np.allclose(original_graph["edge_x"], translated_graph["edge_x"])
+
+
+def test_hamiltonian_topology_coordinate_graph_matches_exactly_for_all_slabs():
+    directories = discover_slabs(ROOT, True, require_hamiltonian=True)
+    dataset = CoordSlabDataset(directories, HAM_GRAPH_CFG, tau_H=0.0)
+    assert len(dataset.graphs) == len(directories) == 43
+    for directory, graph in zip(directories, dataset.graphs):
+        ham_record = read_hamiltonian_slab(directory)
+        topology = build_hamiltonian_topology(
+            ham_record,
+            tau_H=0.0,
+            k_min=HAM_GRAPH_CFG["graph"]["k_min"],
+            k_max=HAM_GRAPH_CFG["graph"]["k_max"],
+            keep_reverse_pairs=HAM_GRAPH_CFG["graph"]["keep_reverse_pairs"],
+        )
+        assert graph["topology_source"] == "hamiltonian"
+        assert graph["tau_H"] == 0.0
+        assert np.array_equal(graph["edge_index"], topology["edge_index"])
+        assert np.array_equal(graph["edge_shift"], topology["edge_shift"])
+        assert graph["node_x"].shape[1] == 50
+        assert graph["edge_x"].shape == (topology["edge_index"].shape[1], 50)
+        assert graph["edge_distance"].max() < HAM_GRAPH_CFG["graph"]["distance_rbf_cutoff"]
+        assert (graph["edge_x"].sum(axis=1) > 0.0).all()
+
+
+def test_explicit_hamiltonian_image_shift_controls_coordinate_edge_distance():
+    directory = _first_directory()
+    coord_record = read_slab(directory)
+    ham_record = read_hamiltonian_slab(directory)
+    topology = build_hamiltonian_topology(ham_record, tau_H=0.0, k_min=3, k_max=12)
+    graph = build_graph(coord_record, HAM_GRAPH_CFG, topology=topology)
+    displacement = periodic_edge_displacements(
+        coord_record.fractional_positions,
+        coord_record.cell,
+        topology["edge_index"],
+        topology["edge_shift"],
+    )
+    assert np.allclose(graph["edge_distance"], np.linalg.norm(displacement, axis=1))
+    assert graph["edge_distance"].max() < HAM_GRAPH_CFG["graph"]["distance_rbf_cutoff"]
+
+    index_pairs = [tuple(pair) for pair in graph["edge_index"].T.tolist()]
+    assert len(set(index_pairs)) < len(index_pairs), "periodic image edges were collapsed"

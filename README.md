@@ -123,6 +123,21 @@ python -m coordModel.scripts.run_train_holdout \
     --config coordModel/configs/train_holdout.yaml
 ```
 
+For a controlled feature ablation on the exact post-cutoff Hamiltonian graph
+(`tau_H_quantile: 0.0`), use the dedicated configs below. These runs reuse
+Hamiltonian-selected `edge_index`/`edge_shift`, but replace all Hamiltonian
+node/edge values with element one-hot and periodic-distance RBF features.
+They should therefore be reported as `Coord-HamGraph`, not as a strictly
+Hamiltonian-free coordinate baseline.
+
+```bash
+python -m coordModel.scripts.run_train_cv \
+    --config coordModel/configs/train_cv_ham_graph.yaml
+
+python -m coordModel.scripts.run_train_holdout \
+    --config coordModel/configs/train_holdout_ham_graph.yaml
+```
+
 CV 使用与 Hamiltonian 模型相同的 slab 排序、5-fold 划分、划分种子 42 和
 训练种子 `[0, 1, 2]`。主对比为两种输入均从头监督训练；坐标 SSL 留作后续
 独立扩展，不与主结果混合。

@@ -13,7 +13,11 @@ from hamModel.hea.data.splits import slab_grouped_kfold
 from hamModel.hea.utils.seed import set_seed
 from hamModel.hea.utils.wandb_utils import WandbRun
 
-from ..data.dataset import CoordSlabDataset
+from ..data.dataset import (
+    CoordSlabDataset,
+    resolve_topology_tau,
+    uses_hamiltonian_topology,
+)
 from ..data.normalize import CoordStandardizer
 from ..data.slab_reader import discover_slabs
 from ..models.backbone import CoordEnergyModel
@@ -28,15 +32,24 @@ def run_cv(cfg: dict):
     with open(run_dir / "config.json", "w", encoding="utf-8") as handle:
         json.dump(cfg, handle, indent=2)
 
-    slab_dirs = discover_slabs(cfg["data"]["root"], cfg["data"]["require_site_metadata"])
+    use_hamiltonian = uses_hamiltonian_topology(cfg)
+    topology_source = "hamiltonian" if use_hamiltonian else "distance"
+    slab_dirs = discover_slabs(
+        cfg["data"]["root"],
+        cfg["data"]["require_site_metadata"],
+        require_hamiltonian=use_hamiltonian,
+    )
     slab_ids = [directory.name for directory in slab_dirs]
     directory_by_id = {directory.name: directory for directory in slab_dirs}
     splits = slab_grouped_kfold(slab_ids, cfg["split"]["n_folds"], cfg["seed"])
 
     fold_results = []
     for fold, (train_ids, val_ids) in enumerate(splits):
-        train_ds = CoordSlabDataset([directory_by_id[x] for x in train_ids], cfg)
-        val_ds = CoordSlabDataset([directory_by_id[x] for x in val_ids], cfg)
+        train_dirs = [directory_by_id[x] for x in train_ids]
+        val_dirs = [directory_by_id[x] for x in val_ids]
+        tau_H = resolve_topology_tau(train_dirs, cfg)
+        train_ds = CoordSlabDataset(train_dirs, cfg, tau_H=tau_H)
+        val_ds = CoordSlabDataset(val_dirs, cfg, tau_H=tau_H)
         standardizer = CoordStandardizer.fit(train_ds.graphs, cfg["normalize"])
         train_ds.set_standardizer(standardizer)
         val_ds.set_standardizer(standardizer)
@@ -52,9 +65,9 @@ def run_cv(cfg: dict):
             set_seed(seed)
             run = WandbRun(
                 cfg,
-                name=f"coord_fold{fold}_seed{seed}",
-                group=f"coord_cv_fold{fold}",
-                job_type="coordinate_supervised",
+                name=f"coord_{topology_source}_fold{fold}_seed{seed}",
+                group=f"coord_{topology_source}_cv_fold{fold}",
+                job_type=f"coordinate_{topology_source}_supervised",
             )
             model = CoordEnergyModel(cfg).to(device)
             model, _ = train_one(
@@ -68,6 +81,7 @@ def run_cv(cfg: dict):
                 {
                     "model": model.state_dict(),
                     "standardizer": standardizer.state_dict(),
+                    "tau_H": tau_H,
                     "train_ids": train_ids,
                     "val_ids": val_ids,
                     "cfg": cfg,
@@ -79,6 +93,8 @@ def run_cv(cfg: dict):
         maes = np.asarray([row["mae"] for row in seed_metrics], dtype=float)
         fold_result = {
             "fold": fold,
+            "topology_source": topology_source,
+            "tau_H": tau_H,
             "train_ids": train_ids,
             "val_ids": val_ids,
             "seed_metrics": seed_metrics,
@@ -89,12 +105,15 @@ def run_cv(cfg: dict):
         with open(run_dir / f"fold{fold}_metrics.json", "w", encoding="utf-8") as handle:
             json.dump(fold_result, handle, indent=2)
         print(
-            f"[fold {fold}] coordinate val MAE={maes.mean():.4f} +/- {maes.std():.4f} eV"
+            f"[fold {fold}] coordinate/{topology_source} tau_H={tau_H:.4g} "
+            f"val MAE={maes.mean():.4f} +/- {maes.std():.4f} eV"
         )
 
     fold_maes = [row["mae_mean"] for row in fold_results]
     summary = {
-        "model": "element_distance_coordinate_baseline",
+        "model": f"element_distance_{topology_source}_topology",
+        "topology_source": topology_source,
+        "tau_H_quantile": float(cfg["graph"].get("tau_H_quantile", 0.0)),
         "cv_mae_mean": float(np.mean(fold_maes)),
         "cv_mae_std": float(np.std(fold_maes)),
         "fold_maes": fold_maes,

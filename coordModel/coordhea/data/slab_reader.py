@@ -147,7 +147,11 @@ def read_slab(
     )
 
 
-def discover_slabs(root: str | Path, require_site_metadata: bool = True) -> list[Path]:
+def discover_slabs(
+    root: str | Path,
+    require_site_metadata: bool = True,
+    require_hamiltonian: bool = False,
+) -> list[Path]:
     root = Path(root)
     required = [
         Path("structures/01_relaxed_slab.cif"),
@@ -155,9 +159,10 @@ def discover_slabs(root: str | Path, require_site_metadata: bool = True) -> list
     ]
     if require_site_metadata:
         required.append(Path("metadata/fcc_sites.jsonl"))
+    if require_hamiltonian:
+        required.append(Path("openmx_slab/hamiltonian_d_surface.npz"))
     return [
         directory
         for directory in sorted(path for path in root.iterdir() if path.is_dir())
         if all((directory / relative).exists() for relative in required)
     ]
-

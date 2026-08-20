@@ -20,6 +20,9 @@ from coordModel.coordhea.models.backbone import CoordEnergyModel
 ROOT = Path(__file__).resolve().parents[2] / "datasets" / "HamN_p1"
 CFG = load_config(Path(__file__).resolve().parents[1] / "configs" / "train_cv.yaml")
 HAM_CFG = load_config(Path(__file__).resolve().parents[2] / "hamModel" / "configs" / "finetune.yaml")
+HAM_GRAPH_CFG = load_config(
+    Path(__file__).resolve().parents[1] / "configs" / "train_cv_ham_graph.yaml"
+)
 
 
 def _small_dataset(count=2):
@@ -35,6 +38,14 @@ def test_parameter_count_matches_hamiltonian_model():
     coordinate_count = sum(parameter.numel() for parameter in coordinate.parameters())
     hamiltonian_count = sum(parameter.numel() for parameter in hamiltonian.parameters())
     assert coordinate_count == hamiltonian_count
+
+
+def test_shared_graph_comparison_config_matches_hamiltonian_training_protocol():
+    assert HAM_CFG["graph"]["tau_H_quantile"] == 0.0
+    assert HAM_GRAPH_CFG["graph"]["tau_H_quantile"] == 0.0
+    assert HAM_GRAPH_CFG["optim"]["epochs"] == HAM_CFG["optim"]["epochs"]
+    assert HAM_GRAPH_CFG["supervised"]["backbone_lr"] == HAM_CFG["finetune"]["backbone_lr"]
+    assert HAM_GRAPH_CFG["supervised"]["head_lr"] == HAM_CFG["finetune"]["head_lr"]
 
 
 def test_batch_anchor_indices_and_forward():

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from hamModel.hea.data.slab_reader import read_slab, discover_slabs, ORBITAL_ORDER
 from hamModel.hea.graph.build import (
-    spin_transform, edge_strength, hamiltonian_cutoff, build_graph, _pair_key,
+    spin_transform, edge_strength, hamiltonian_cutoff, build_graph, build_topology, _pair_key,
 )
 
 ROOT = Path(__file__).resolve().parents[2] / "datasets" / "HamN_p1"
@@ -71,3 +71,12 @@ def test_kmin_no_isolated_nodes():
     src = g["edge_index"][0]
     deg = np.bincount(src, minlength=rec.n_nodes)
     assert (deg >= 1).all(), "some node has no out-edge despite k_min"
+
+
+def test_shared_topology_is_exactly_the_one_used_by_build_graph():
+    rec = read_slab(_first_slab())
+    topology = build_topology(rec, tau_H=0.0, k_min=3, k_max=12)
+    graph = build_graph(rec, tau_H=0.0, k_min=3, k_max=12)
+    assert np.array_equal(topology["edge_index"], graph["edge_index"])
+    assert np.array_equal(topology["edge_shift"], graph["edge_shift"])
+    assert topology["n_edges_kept"] == graph["n_edges_kept"]

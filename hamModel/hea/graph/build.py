@@ -155,6 +155,32 @@ def resolve_tau_from_quantile(records, quantile: float) -> float:
     return float(np.quantile(alls, quantile))
 
 
+def build_topology(record, tau_H: float = 0.0, k_min: int = 3,
+                   k_max: int = 12, keep_reverse_pairs: bool = True) -> dict:
+    """Return the exact post-cutoff topology used by the Hamiltonian model.
+
+    Keeping topology construction separate from feature construction allows a
+    controlled non-Hamiltonian feature ablation to reuse the same node order,
+    directed periodic edges and edge ordering.
+    """
+    mask = hamiltonian_cutoff(
+        record.edge_index,
+        record.edge_shift,
+        record.edge_h,
+        tau_H=tau_H,
+        k_min=k_min,
+        k_max=k_max,
+        keep_reverse_pairs=keep_reverse_pairs,
+    )
+    return {
+        "edge_index": record.edge_index[:, mask].astype(np.int64, copy=True),
+        "edge_shift": record.edge_shift[mask].astype(np.int64, copy=True),
+        "edge_mask": mask,
+        "n_edges_kept": int(mask.sum()),
+        "n_edges_total": int(mask.shape[0]),
+    }
+
+
 def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
                 k_min: int = 3, k_max: int = 12, keep_reverse_pairs: bool = True):
     """Produce model-ready numpy tensors from a SlabRecord.
@@ -164,12 +190,14 @@ def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
       edge_index [2, E'], edge_shift [E', 3], edge_x [E', 2, 5, 5]
       site_anchor_index [M, 3], energy [M]
     """
-    mask = hamiltonian_cutoff(
-        record.edge_index, record.edge_shift, record.edge_h,
-        tau_H=tau_H, k_min=k_min, k_max=k_max, keep_reverse_pairs=keep_reverse_pairs,
+    topology = build_topology(
+        record,
+        tau_H=tau_H,
+        k_min=k_min,
+        k_max=k_max,
+        keep_reverse_pairs=keep_reverse_pairs,
     )
-    ei = record.edge_index[:, mask]
-    es = record.edge_shift[mask]
+    mask = topology["edge_mask"]
     eh = record.edge_h[mask]
 
     if spin_repr == "avg_spin":
@@ -183,11 +211,11 @@ def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
 
     return {
         "node_x": node_x.astype(np.float32),
-        "edge_index": ei.astype(np.int64),
-        "edge_shift": es.astype(np.int64),
+        "edge_index": topology["edge_index"],
+        "edge_shift": topology["edge_shift"],
         "edge_x": edge_x.astype(np.float32),
         "site_anchor_index": record.site_anchor_index.astype(np.int64),
         "energy": record.energy.astype(np.float32),
-        "n_edges_kept": int(mask.sum()),
-        "n_edges_total": int(mask.shape[0]),
+        "n_edges_kept": topology["n_edges_kept"],
+        "n_edges_total": topology["n_edges_total"],
     }

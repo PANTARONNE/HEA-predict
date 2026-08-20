@@ -6,7 +6,7 @@ defaults: base.yaml
 stage: finetune
 
 graph:
-  tau_H_quantile: 0.50        # quantile of nonzero s_ij used as tau_H (0 = keep all edges)
+  tau_H_quantile: 0.0         # keep all nonzero edges before the shared k_min/k_max cap
 
 finetune:
   # Optional pretrained backbone; null = train from scratch.

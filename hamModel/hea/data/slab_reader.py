@@ -33,6 +33,7 @@ class SlabRecord:
     edge_index: np.ndarray        # [2, E]
     edge_shift: np.ndarray        # [E, 3]
     edge_h: np.ndarray            # [E, 2, 5, 5] up/down
+    surface_atom_ids: list[str]   # node IDs, index-aligned with node_h
     site_anchor_index: np.ndarray  # [M, 3] node indices in [0, N)
     energy: np.ndarray            # [M] finite eV labels
     site_ids: list[str] = field(default_factory=list)
@@ -133,6 +134,7 @@ def read_slab(
         edge_index=edge_index,
         edge_shift=edge_shift,
         edge_h=edge_h,
+        surface_atom_ids=surface_ids,
         site_anchor_index=np.asarray(anchors, dtype=np.int64).reshape(-1, 3),
         energy=np.asarray(energies, dtype=np.float64).reshape(-1),
         site_ids=kept_site_ids,
