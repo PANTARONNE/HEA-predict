@@ -19,18 +19,11 @@ def main():
         default=None,
         help="override supervised.pretrained_ckpt",
     )
-    ap.add_argument(
-        "--split_cache",
-        default=None,
-        help="override split.cache_path; use the same file as holdout pretraining",
-    )
     args = ap.parse_args()
 
     cfg = load_config(args.config)
     if args.pretrained_ckpt:
         cfg["supervised"]["pretrained_ckpt"] = args.pretrained_ckpt
-    if args.split_cache:
-        cfg["split"]["cache_path"] = args.split_cache
     set_seed(cfg["seed"])
     run_holdout(cfg)
 

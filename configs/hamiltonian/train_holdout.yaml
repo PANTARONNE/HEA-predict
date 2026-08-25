@@ -1,8 +1,10 @@
-# Supervised finetuning on one cached slab-grouped 80/10/10 split.
+# Supervised finetuning on one deterministic slab-grouped 80/10/10 split.
 # The validation split controls early stopping; test is evaluated only after
 # the best validation checkpoint has been restored.
 
-defaults: train_cv.yaml
+defaults: supervised_base.yaml
+
+stage: supervised_holdout
 
 split:
   scheme: slab_grouped_holdout
@@ -10,8 +12,6 @@ split:
   val_ratio: 0.1
   test_ratio: 0.1
   seed: 42
-  # Shared with pretrain_holdout.yaml so both stages use identical membership.
-  cache_path: runs/hamiltonian/splits/holdout_80_10_10_seed42.json
 
 wandb:
   tags: [supervised, regression, holdout]

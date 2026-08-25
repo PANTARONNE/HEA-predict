@@ -8,8 +8,6 @@ split:
   val_ratio: 0.1
   test_ratio: 0.1
   seed: 42
-  # Reuse the Hamiltonian holdout manifest, not merely the same random seed.
-  cache_path: runs/hamiltonian/splits/holdout_80_10_10_seed42.json
 
 wandb:
   tags: [coordinate, element-distance, hamiltonian-topology, supervised, holdout]

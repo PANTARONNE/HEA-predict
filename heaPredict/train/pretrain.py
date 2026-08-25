@@ -15,24 +15,37 @@ def pretrain(ssl_model: SSLModel, train_loader, cfg, device, wandb_run=None):
                             weight_decay=cfg["optim"]["weight_decay"])
     sched = build_lr_scheduler(opt, cfg)
     lam_spin = scfg["lambda_spin"]
+    lam_hermitian = float(scfg.get("lambda_hermitian", 0.0))
     grad_clip = ocfg["grad_clip"]
     gen = torch.Generator().manual_seed(cfg["seed"])
 
     ssl_model.train()
     for epoch in range(ocfg["epochs"]):
         epoch_lr = opt.param_groups[0]["lr"]
-        agg = {"mhm_edge": 0.0, "mhm_node": 0.0, "spin": 0.0, "total": 0.0}
+        agg = {
+            "mhm_edge": 0.0,
+            "mhm_node": 0.0,
+            "hermitian": 0.0,
+            "spin": 0.0,
+            "total": 0.0,
+        }
         for data in train_loader:
             data = data.to(device)
             opt.zero_grad()
             mhm = ssl_model.forward_mhm(data, generator=gen)
             l_spin = ssl_model.forward_spin_consistency(data)
-            loss = mhm["mhm_edge"] + mhm["mhm_node"] + lam_spin * l_spin
+            loss = (
+                mhm["mhm_edge"]
+                + mhm["mhm_node"]
+                + lam_hermitian * mhm["hermitian"]
+                + lam_spin * l_spin
+            )
             loss.backward()
             torch.nn.utils.clip_grad_norm_(ssl_model.parameters(), grad_clip)
             opt.step()
             agg["mhm_edge"] += float(mhm["mhm_edge"])
             agg["mhm_node"] += float(mhm["mhm_node"])
+            agg["hermitian"] += float(mhm["hermitian"])
             agg["spin"] += float(l_spin)
             agg["total"] += float(loss)
         sched.step()

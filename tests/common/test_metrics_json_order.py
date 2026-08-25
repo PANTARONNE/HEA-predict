@@ -6,7 +6,7 @@ from heaPredict.train.holdout import _build_holdout_summary
 
 CFG = {
     "model": {"mpnn": {"type": "residual"}},
-    "split": {"cache_path": "runs/split.json"},
+    "split": {"seed": 42},
 }
 
 

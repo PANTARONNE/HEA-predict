@@ -1,0 +1,19 @@
+# Holdout supervised configuration matching a residual_edge pretrained backbone.
+
+defaults: train_holdout.yaml
+
+data:
+  # Must match pretrain_holdout_edge.data.supervised_root.
+  root: datasets/HamN_p1
+
+split:
+  # Must match the pretraining config.
+  seed: 42
+
+model:
+  mpnn:
+    type: residual_edge
+    use_edge_shift: true
+
+wandb:
+  tags: [supervised, regression, holdout, edge-update]

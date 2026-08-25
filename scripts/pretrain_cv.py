@@ -51,8 +51,16 @@ def main():
     # Slabs this backbone actually sees during pretraining (provenance).
     pretrain_slab_ids = [d.name for d in slab_dirs]
 
-    recs = [read_slab(d, cfg["data"]["adsorbate"], cfg["data"]["energy_key"],
-                      cfg["data"]["drop_nonfinite_labels"]) for d in slab_dirs]
+    recs = [
+        read_slab(
+            d,
+            cfg["data"]["adsorbate"],
+            cfg["data"]["energy_key"],
+            cfg["data"]["drop_nonfinite_labels"],
+            allow_missing_site_metadata=not cfg["data"]["require_site_metadata"],
+        )
+        for d in slab_dirs
+    ]
     tau_H = resolve_tau_from_quantile(recs, cfg["graph"]["tau_H_quantile"])
     ds = SlabDataset(slab_dirs, cfg, tau_H=tau_H)
     std = Standardizer.fit(ds.graphs, eps=cfg["normalize"]["eps"])
@@ -60,7 +68,7 @@ def main():
     loader = DataLoader(ds, batch_size=cfg["runtime"]["batch_size"], shuffle=True)
 
     run = WandbRun(cfg, name=f"pretrain_fold{args.fold}", job_type="pretrain")
-    model = SSLModel(cfg).to(device)
+    model = SSLModel(cfg, standardizer=std).to(device)
     model = pretrain(model, loader, cfg, device, wandb_run=run)
     run.finish()
 

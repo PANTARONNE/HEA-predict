@@ -47,11 +47,6 @@ optim:
   weight_decay: 1.0e-5
   grad_clip: 5.0
 
-split:
-  scheme: slab_grouped_kfold
-  n_folds: 5
-  # no locked independent test set for now
-
 wandb:
   mode: online               # [online | offline | disabled]
   project: hea-predict

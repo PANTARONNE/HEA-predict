@@ -1,0 +1,37 @@
+# Holdout Hamiltonian SSL with contextual edge updates.
+
+defaults: pretrain_holdout.yaml
+
+data:
+  # Pure self-supervised corpus; slabs overlapping supervised_root are deduplicated.
+  root: datasets/Ham_p123
+  ssl_root: datasets/Ham_p123
+  supervised_root: datasets/HamN_p13
+  ssl_require_site_metadata: false
+  supervised_require_site_metadata: true
+  # The combined pretraining dataset must accept SSL-only slabs without sites.
+  require_site_metadata: false
+
+split:
+  # Must match the downstream train_holdout_edge split.seed.
+  seed: 42
+
+model:
+  mpnn:
+    type: residual_edge
+    use_edge_shift: true
+
+ssl:
+  edge_decoder_input: edge_nodes
+  pairwise_edge_corruption: true
+  strict_reverse_pairs: true
+  lambda_hermitian: 1.0
+
+optim:
+  epochs: 120
+
+runtime:
+  batch_size: 8
+
+wandb:
+  tags: [pretrain, mhm, spin, holdout, edge-update, hermitian]

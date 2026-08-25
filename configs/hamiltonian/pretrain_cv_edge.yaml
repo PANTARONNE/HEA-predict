@@ -1,0 +1,17 @@
+# Hamiltonian SSL with contextual edge updates and Hermitian-pair regularization.
+
+defaults: pretrain_cv.yaml
+
+model:
+  mpnn:
+    type: residual_edge
+    use_edge_shift: true
+
+ssl:
+  edge_decoder_input: edge_nodes
+  pairwise_edge_corruption: true
+  strict_reverse_pairs: true
+  lambda_hermitian: 1.0
+
+wandb:
+  tags: [pretrain, mhm, spin, edge-update, hermitian]

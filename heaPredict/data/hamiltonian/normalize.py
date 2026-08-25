@@ -32,13 +32,20 @@ class Standardizer:
         )
         energies = np.concatenate([g["energy"] for g in graphs], axis=0)
         energies = energies[np.isfinite(energies)]
+        if energies.size == 0:
+            # Energy normalization is unused during SSL. Neutral defaults keep
+            # fully unlabeled pretraining corpora valid and serializable.
+            energy_mu, energy_sd = 0.0, 1.0
+        else:
+            energy_mu = float(energies.mean())
+            energy_sd = float(energies.std())
         return cls(
             node_mu=node_stack.mean(0),
             node_sd=node_stack.std(0),
             edge_mu=edge_stack.mean(0),
             edge_sd=edge_stack.std(0),
-            energy_mu=float(energies.mean()),
-            energy_sd=float(energies.std()),
+            energy_mu=energy_mu,
+            energy_sd=energy_sd,
             eps=eps,
         )
 

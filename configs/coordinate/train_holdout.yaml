@@ -8,7 +8,6 @@ split:
   val_ratio: 0.1
   test_ratio: 0.1
   seed: 42
-  cache_path: runs/coordinate/splits/holdout_80_10_10_seed42.json
 
 wandb:
   tags: [coordinate, element-distance, supervised, holdout]

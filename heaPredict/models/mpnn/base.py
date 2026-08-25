@@ -11,6 +11,7 @@ class BaseMPNN(nn.Module, ABC):
     """A node-level MPNN operating on encoded node and edge features."""
 
     required_data_fields: tuple[str, ...] = ("edge_index", "edge_attr")
+    updates_edges: bool = False
 
     @abstractmethod
     def forward(
@@ -18,7 +19,7 @@ class BaseMPNN(nn.Module, ABC):
         node_embeddings: torch.Tensor,
         edge_index: torch.Tensor,
         edge_embeddings: torch.Tensor,
+        return_edge_embeddings: bool = False,
         **kwargs,
-    ) -> torch.Tensor:
-        """Return node embeddings with shape ``[num_nodes, hidden_dim]``."""
-
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        """Return node embeddings and, when requested, final edge embeddings."""

@@ -1,0 +1,29 @@
+# Common Hamiltonian self-supervised pretraining configuration.
+# Runnable CV and holdout configs inherit this stage base and define a split.
+
+defaults: base.yaml
+
+stage: pretrain
+
+ssl:
+  # Masked Hamiltonian Modeling
+  mask_ratio: 0.15
+  # BERT-style corruption split among masked entries
+  corrupt_mask: 0.8
+  corrupt_random: 0.1
+  corrupt_keep: 0.1
+  # L = L_MHM + lambda_spin * L_spin (+ optional Hermitian term)
+  lambda_spin: 1.0
+  decoder_hidden: 128
+
+optim:
+  lr: 1.0e-3
+  warmup_epochs: 10
+  epochs: 300
+  scheduler: cosine
+
+runtime:
+  batch_size: 4
+
+wandb:
+  tags: [pretrain, mhm, spin]

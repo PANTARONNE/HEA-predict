@@ -16,7 +16,7 @@ from ..data.factory import (
     resolve_graph_threshold,
     variant_name,
 )
-from ..data.splits import load_or_create_holdout_split
+from ..data.splits import build_holdout_split
 from ..models.backbone import EnergyModel
 from ..utils.seed import set_seed
 from ..utils.wandb_utils import WandbRun
@@ -47,7 +47,6 @@ def _build_holdout_summary(
         "seed_results": seed_results,
         **_metric_summary(seed_results, "val"),
         **_metric_summary(seed_results, "test"),
-        "split_cache": cfg["split"]["cache_path"],
         "split_counts": {
             "train": len(split["train_ids"]),
             "val": len(split["val_ids"]),
@@ -59,14 +58,63 @@ def _build_holdout_summary(
     }
 
 
-def _load_and_validate_backbone(model, path, split, device) -> None:
+def _load_and_validate_backbone(model, path, split, cfg, device) -> None:
     state = torch.load(path, map_location=device, weights_only=False)
     pretrain_ids = state.get("train_ids")
     if pretrain_ids is None:
         raise ValueError(f"pretrained checkpoint {path!r} has no train_ids provenance")
-    outside_train = set(pretrain_ids) - set(split["train_ids"])
-    if outside_train:
-        raise RuntimeError(f"pretrained checkpoint contains held-out slabs: {sorted(outside_train)}")
+    supervised_train_ids = state.get("supervised_train_ids")
+    if supervised_train_ids is None:
+        # Backward compatibility: old checkpoints could only contain downstream
+        # training slabs and therefore retain the original strict subset rule.
+        outside_train = set(pretrain_ids) - set(split["train_ids"])
+        if outside_train:
+            raise RuntimeError(
+                f"pretrained checkpoint contains held-out slabs: {sorted(outside_train)}"
+            )
+    else:
+        checkpoint_seed = state.get("split_seed")
+        if checkpoint_seed is None or int(checkpoint_seed) != int(split["seed"]):
+            raise RuntimeError(
+                "pretrained checkpoint split seed does not match the downstream "
+                f"holdout split seed {split['seed']}"
+            )
+        expected_train = set(split["train_ids"])
+        if set(supervised_train_ids) != expected_train:
+            raise RuntimeError(
+                "pretrained checkpoint supervised train split does not match "
+                "the downstream holdout split"
+            )
+        for key, split_key in (
+            ("supervised_val_ids", "val_ids"),
+            ("supervised_test_ids", "test_ids"),
+        ):
+            checkpoint_ids = state.get(key)
+            if checkpoint_ids is None or set(checkpoint_ids) != set(split[split_key]):
+                raise RuntimeError(
+                    f"pretrained checkpoint {key} does not match downstream {split_key}"
+                )
+        held_out = set(split["val_ids"]) | set(split["test_ids"])
+        overlap = set(pretrain_ids) & held_out
+        if overlap:
+            raise RuntimeError(
+                f"pretrained checkpoint contains held-out supervised slabs: {sorted(overlap)}"
+            )
+        supervised_all = expected_train | held_out
+        external_ids = set(state.get("external_ssl_ids", []))
+        mislabeled_external = external_ids & supervised_all
+        if mislabeled_external:
+            raise RuntimeError(
+                "pretrained checkpoint classifies downstream supervised slabs as "
+                f"external SSL data: {sorted(mislabeled_external)}"
+            )
+    checkpoint_type = state.get("mpnn_type")
+    expected_type = cfg["model"]["mpnn"]["type"]
+    if checkpoint_type is not None and checkpoint_type != expected_type:
+        raise ValueError(
+            f"pretrained checkpoint MPNN type {checkpoint_type!r} does not match "
+            f"configured type {expected_type!r}"
+        )
     model.backbone.load_state_dict(state["backbone"])
 
 
@@ -83,9 +131,7 @@ def run_holdout(cfg: dict):
     directories = discover_slabs(cfg)
     slab_ids = [directory.name for directory in directories]
     directory_by_id = {directory.name: directory for directory in directories}
-    split = load_or_create_holdout_split(
-        slab_ids, cfg["split"], cfg["split"]["cache_path"], cfg["data"]["root"]
-    )
+    split = build_holdout_split(slab_ids, cfg["split"], cfg["data"]["root"])
     with open(run_dir / "split.json", "w", encoding="utf-8") as handle:
         json.dump(split, handle, indent=2)
 
@@ -125,7 +171,7 @@ def run_holdout(cfg: dict):
         )
         model = EnergyModel(cfg).to(device)
         if checkpoint:
-            _load_and_validate_backbone(model, checkpoint, split, device)
+            _load_and_validate_backbone(model, checkpoint, split, cfg, device)
         model, _ = train_one(
             model, loaders["train"], loaders["val"], standardizer, cfg, device, run
         )

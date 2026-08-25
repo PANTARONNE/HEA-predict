@@ -1,7 +1,7 @@
-# Self-supervised pretraining restricted to the training portion of the same
-# cached 80/10/10 split used by train_holdout.yaml.
+# Self-supervised pretraining aligned to the deterministic supervised 80/10/10
+# split used by train_holdout.yaml.
 
-defaults: pretrain_cv.yaml
+defaults: pretrain_base.yaml
 
 split:
   scheme: slab_grouped_holdout
@@ -9,7 +9,6 @@ split:
   val_ratio: 0.1
   test_ratio: 0.1
   seed: 42
-  cache_path: runs/hamiltonian/splits/holdout_80_10_10_seed42.json
 
 wandb:
   tags: [pretrain, mhm, spin, holdout]

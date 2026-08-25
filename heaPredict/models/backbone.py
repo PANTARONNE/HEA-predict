@@ -39,9 +39,19 @@ class GraphBackbone(nn.Module):
         e = self.edge_encoder(data.edge_attr, mask=edge_mask)
         return x0, e
 
-    def forward(self, data, node_mask=None, edge_mask=None):
+    def forward_states(self, data, node_mask=None, edge_mask=None):
+        """Return final node and edge embeddings from the selected MPNN."""
         x0, e = self.encode(data, node_mask, edge_mask)
-        x = self.mpnn(x0, data.edge_index, e)
+        return self.mpnn(
+            x0,
+            data.edge_index,
+            e,
+            edge_shift=getattr(data, "edge_shift", None),
+            return_edge_embeddings=True,
+        )
+
+    def forward(self, data, node_mask=None, edge_mask=None):
+        x, _ = self.forward_states(data, node_mask, edge_mask)
         return x
 
 

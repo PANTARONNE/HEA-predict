@@ -1,0 +1,11 @@
+# Supervised CV configuration matching a residual_edge pretrained backbone.
+
+defaults: train_cv.yaml
+
+model:
+  mpnn:
+    type: residual_edge
+    use_edge_shift: true
+
+wandb:
+  tags: [supervised, regression, cv, edge-update]

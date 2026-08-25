@@ -63,7 +63,9 @@ class ResidualMPNN(BaseMPNN):
             for _ in range(n_layers)
         ])
 
-    def forward(self, x, edge_index, edge_attr, **kwargs):
+    def forward(self, x, edge_index, edge_attr, return_edge_embeddings=False, **kwargs):
         for layer in self.layers:
             x = layer(x, edge_index, edge_attr)
+        if return_edge_embeddings:
+            return x, edge_attr
         return x

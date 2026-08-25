@@ -1,4 +1,4 @@
-"""Configuration loading with simple single-level `defaults:` inheritance."""
+"""Configuration loading with recursive single-parent ``defaults`` inheritance."""
 from __future__ import annotations
 
 import copy
@@ -19,7 +19,7 @@ def _deep_update(base: dict, override: dict) -> dict:
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
-    """Load a YAML config, resolving a single `defaults: <file>` reference.
+    """Load YAML by recursively resolving one ``defaults`` parent per file.
 
     The `defaults` value is a path relative to the config file's directory.
     Keys in the child override keys in the parent (deep merge).

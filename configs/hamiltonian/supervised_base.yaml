@@ -1,0 +1,30 @@
+# Common Hamiltonian supervised finetuning configuration.
+# Runnable CV and holdout configs inherit this stage base and define a split.
+
+defaults: base.yaml
+
+stage: supervised
+
+supervised:
+  pretrained_ckpt: null
+  # Layered LR: pretrained backbone smaller, regression head larger.
+  backbone_lr: 1.0e-4
+  head_lr: 1.0e-3
+  freeze_backbone_epochs: 0
+  huber_delta: 1.0
+
+optim:
+  epochs: 200
+  scheduler: cosine
+  warmup_epochs: 10
+
+runtime:
+  batch_size: 2
+
+train:
+  early_stopping_patience: 50
+  early_stopping_metric: val_mae
+  seeds: [0, 1, 2]
+
+wandb:
+  tags: [supervised, regression]

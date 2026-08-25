@@ -86,8 +86,15 @@ def _assert_no_pretrain_leakage(path: str, val_ids, fold: int, device) -> None:
         )
 
 
-def _load_backbone(model: EnergyModel, path: str, device) -> None:
+def _load_backbone(model: EnergyModel, path: str, cfg: dict, device) -> None:
     state = torch.load(path, map_location=device, weights_only=False)
+    checkpoint_type = state.get("mpnn_type")
+    expected_type = cfg["model"]["mpnn"]["type"]
+    if checkpoint_type is not None and checkpoint_type != expected_type:
+        raise ValueError(
+            f"pretrained checkpoint MPNN type {checkpoint_type!r} does not match "
+            f"configured type {expected_type!r}"
+        )
     model.backbone.load_state_dict(state["backbone"])
 
 
@@ -138,7 +145,7 @@ def run_cv(cfg: dict):
             )
             model = EnergyModel(cfg).to(device)
             if checkpoint:
-                _load_backbone(model, checkpoint, device)
+                _load_backbone(model, checkpoint, cfg, device)
             model, _ = train_one(
                 model, train_loader, val_loader, standardizer, cfg, device, run
             )

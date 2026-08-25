@@ -1,13 +1,12 @@
-"""Tests for the cached slab-grouped holdout split."""
+"""Tests for deterministic slab-grouped holdout splitting."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 from heaPredict.data.splits import (
-    load_or_create_holdout_split,
+    build_holdout_split,
     slab_grouped_holdout,
 )
 from heaPredict.utils.config import load_config
@@ -49,21 +48,17 @@ def test_holdout_split_rejects_invalid_inputs():
         slab_grouped_holdout(["a", "b"])
 
 
-def test_split_cache_is_reused_and_validated(tmp_path):
-    cache = tmp_path / "split.json"
+def test_holdout_manifest_is_rebuilt_deterministically():
     ids = _ids()
-    created = load_or_create_holdout_split(ids, _cfg(), cache, "dataset")
-    loaded = load_or_create_holdout_split(list(reversed(ids)), _cfg(), cache, "dataset")
-    assert loaded == created
-    assert json.loads(cache.read_text(encoding="utf-8")) == created
-
-    with pytest.raises(ValueError, match="eligible slabs changed"):
-        load_or_create_holdout_split(ids + ["new_slab"], _cfg(), cache, "dataset")
-    with pytest.raises(ValueError, match="does not match configured seed"):
-        load_or_create_holdout_split(ids, _cfg(seed=7), cache, "dataset")
+    first = build_holdout_split(ids, _cfg(), "dataset")
+    second = build_holdout_split(list(reversed(ids)), _cfg(), "dataset")
+    assert second == first
+    assert first["seed"] == 42
+    assert first["ratios"] == {"train": 0.8, "val": 0.1, "test": 0.1}
+    assert first["all_ids"] == sorted(ids)
 
 
-def test_holdout_configs_share_the_same_cache():
+def test_holdout_configs_share_the_same_split():
     config_dir = Path(__file__).resolve().parents[2] / "configs" / "hamiltonian"
     pretrain_cfg = load_config(config_dir / "pretrain_holdout.yaml")
     train_cfg = load_config(config_dir / "train_holdout.yaml")

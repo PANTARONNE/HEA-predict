@@ -88,6 +88,7 @@ class SlabDataset(Dataset):
                 adsorbate=dcfg["adsorbate"],
                 energy_key=dcfg["energy_key"],
                 drop_nonfinite_labels=dcfg["drop_nonfinite_labels"],
+                allow_missing_site_metadata=not dcfg["require_site_metadata"],
             )
             g = build_graph(
                 rec,

@@ -5,9 +5,6 @@ same slab share nodes and Hamiltonian (MODEL_DESIGN 9.2).
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import numpy as np
 
 
@@ -77,69 +74,16 @@ def slab_grouped_holdout(
     return train_ids, val_ids, test_ids
 
 
-def _validate_holdout_manifest(manifest: dict, slab_ids: list[str], cfg: dict) -> None:
-    required = {"scheme", "seed", "ratios", "all_ids", "train_ids", "val_ids", "test_ids"}
-    missing = required - set(manifest)
-    if missing:
-        raise ValueError(f"split cache is missing fields: {sorted(missing)}")
-    if manifest["scheme"] != "slab_grouped_holdout":
-        raise ValueError(f"unsupported cached split scheme: {manifest['scheme']!r}")
-
-    expected_ratios = {
-        "train": float(cfg["train_ratio"]),
-        "val": float(cfg["val_ratio"]),
-        "test": float(cfg["test_ratio"]),
-    }
-    cached_ratios = {k: float(manifest["ratios"][k]) for k in expected_ratios}
-    if int(manifest["seed"]) != int(cfg["seed"]):
-        raise ValueError(
-            f"split cache seed {manifest['seed']} does not match configured seed {cfg['seed']}"
-        )
-    if any(not np.isclose(cached_ratios[k], expected_ratios[k]) for k in expected_ratios):
-        raise ValueError(
-            f"split cache ratios {cached_ratios} do not match configured ratios {expected_ratios}"
-        )
-
-    current = set(slab_ids)
-    cached_all = manifest["all_ids"]
-    if len(cached_all) != len(set(cached_all)) or set(cached_all) != current:
-        added = sorted(current - set(cached_all))
-        removed = sorted(set(cached_all) - current)
-        raise ValueError(
-            "eligible slabs changed since the split cache was created; "
-            f"added={added}, removed={removed}. Use a new cache path or remove the stale cache."
-        )
-
-    parts = [manifest["train_ids"], manifest["val_ids"], manifest["test_ids"]]
-    flat = [slab_id for part in parts for slab_id in part]
-    if any(not part for part in parts):
-        raise ValueError("cached train/val/test splits must all be non-empty")
-    if len(flat) != len(set(flat)) or set(flat) != current:
-        raise ValueError("cached train/val/test IDs must be disjoint and cover all eligible slabs")
-
-
-def load_or_create_holdout_split(
-    slab_ids: list[str], split_cfg: dict, cache_path: str | Path, data_root: str | Path
+def build_holdout_split(
+    slab_ids: list[str], split_cfg: dict, data_root: str
 ) -> dict:
-    """Load a shared split manifest, or create it once for pretrain/train reuse.
-
-    The cache stores slab membership rather than processed graph tensors. Graphs
-    depend on tau_H and feature settings, while the membership is the invariant
-    that must be shared to prevent train/validation/test drift and leakage.
-    """
-    cache_path = Path(cache_path)
+    """Build a deterministic in-memory holdout manifest from IDs and config."""
     cfg = {
         "train_ratio": float(split_cfg.get("train_ratio", 0.8)),
         "val_ratio": float(split_cfg.get("val_ratio", 0.1)),
         "test_ratio": float(split_cfg.get("test_ratio", 0.1)),
         "seed": int(split_cfg.get("seed", 42)),
     }
-    if cache_path.exists():
-        with open(cache_path, "r", encoding="utf-8") as f:
-            manifest = json.load(f)
-        _validate_holdout_manifest(manifest, slab_ids, cfg)
-        return manifest
-
     train_ids, val_ids, test_ids = slab_grouped_holdout(
         slab_ids,
         train_ratio=cfg["train_ratio"],
@@ -147,7 +91,7 @@ def load_or_create_holdout_split(
         test_ratio=cfg["test_ratio"],
         seed=cfg["seed"],
     )
-    manifest = {
+    return {
         "version": 1,
         "scheme": "slab_grouped_holdout",
         "seed": cfg["seed"],
@@ -162,10 +106,3 @@ def load_or_create_holdout_split(
         "val_ids": val_ids,
         "test_ids": test_ids,
     }
-    _validate_holdout_manifest(manifest, slab_ids, cfg)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
-    tmp_path.replace(cache_path)
-    return manifest

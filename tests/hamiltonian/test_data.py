@@ -7,11 +7,13 @@ import numpy as np
 import pytest
 
 from heaPredict.data.hamiltonian.reader import read_slab, discover_slabs
+from heaPredict.data.hamiltonian.normalize import Standardizer
 from heaPredict.graph.hamiltonian import (
     spin_transform, edge_strength, hamiltonian_cutoff, build_graph, build_topology, _pair_key,
 )
 
 ROOT = Path(__file__).resolve().parents[2] / "datasets" / "HamN_p1"
+PRETRAIN_ROOT = Path(__file__).resolve().parents[2] / "datasets" / "Ham_p1"
 
 
 def _first_slab():
@@ -37,6 +39,33 @@ def test_read_slab_shapes_and_finite_labels():
     # anchors are valid node indices
     assert rec.site_anchor_index.max() < rec.n_nodes
     assert rec.site_anchor_index.min() >= 0
+
+
+def test_read_slab_can_explicitly_allow_missing_site_metadata():
+    directories = discover_slabs(PRETRAIN_ROOT, require_site_metadata=False)
+    directory = next(
+        d for d in directories if not (d / "metadata" / "fcc_sites.jsonl").exists()
+    )
+
+    with pytest.raises(FileNotFoundError, match="missing fcc_sites.jsonl"):
+        read_slab(directory)
+
+    rec = read_slab(directory, allow_missing_site_metadata=True)
+    assert rec.n_nodes > 0
+    assert rec.n_sites == 0
+    assert rec.site_anchor_index.shape == (0, 3)
+    assert rec.energy.shape == (0,)
+
+
+def test_standardizer_accepts_fully_unlabeled_graphs():
+    graph = {
+        "node_x": np.ones((2, 2, 5, 5), dtype=np.float32),
+        "edge_x": np.ones((2, 2, 5, 5), dtype=np.float32),
+        "energy": np.empty((0,), dtype=np.float32),
+    }
+    standardizer = Standardizer.fit([graph])
+    assert standardizer.energy_mu == 0.0
+    assert standardizer.energy_sd == 1.0
 
 
 def test_spin_transform_roundtrip():

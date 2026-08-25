@@ -1,33 +1,12 @@
-# Supervised finetuning config (single energy regression head, Huber loss).
-# Inherits base.yaml; only overrides below.
+# Supervised finetuning with slab-grouped 5-fold CV.
 
-defaults: base.yaml
+defaults: supervised_base.yaml
 
 stage: supervised_cv
 
-graph:
-  tau_H_quantile: 0.0         # keep all nonzero edges before the shared k_min/k_max cap
-
-supervised:
-  pretrained_ckpt: null
-  # layered lr: backbone smaller, new head larger
-  backbone_lr: 1.0e-4
-  head_lr: 1.0e-3
-  freeze_backbone_epochs: 0
-  huber_delta: 1.0
-
-optim:
-  epochs: 200
-  scheduler: cosine
-  warmup_epochs: 10
-
-runtime:
-  batch_size: 2              # slabs per batch
-
-train:
-  early_stopping_patience: 50
-  early_stopping_metric: val_mae   # minimize
-  seeds: [0, 1, 2]                 # >=3 seeds per fold
+split:
+  scheme: slab_grouped_kfold
+  n_folds: 5
 
 wandb:
   tags: [supervised, regression, cv]

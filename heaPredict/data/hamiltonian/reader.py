@@ -52,9 +52,13 @@ def _is_finite_number(x) -> bool:
     return isinstance(x, (int, float)) and math.isfinite(x)
 
 
-def _load_sites(slab_dir: Path) -> list[dict]:
+def _load_sites(
+    slab_dir: Path, allow_missing_site_metadata: bool = False
+) -> list[dict]:
     fp = slab_dir / "metadata" / "fcc_sites.jsonl"
     if not fp.exists():
+        if allow_missing_site_metadata:
+            return []
         raise FileNotFoundError(f"missing fcc_sites.jsonl: {fp}")
     sites = []
     with open(fp, "r", encoding="utf-8") as f:
@@ -79,8 +83,14 @@ def read_slab(
     adsorbate: str = "N",
     energy_key: str = "adsorption_energy_eV",
     drop_nonfinite_labels: bool = True,
+    allow_missing_site_metadata: bool = False,
 ) -> SlabRecord:
-    """Read one slab into a SlabRecord. Sites with non-finite labels are dropped."""
+    """Read one slab into a SlabRecord.
+
+    Sites with non-finite labels are dropped. Self-supervised pretraining can
+    explicitly allow missing site metadata; such slabs retain their complete
+    Hamiltonian graph and carry empty site/energy arrays.
+    """
     slab_dir = Path(slab_dir)
     slab_id = slab_dir.name
     npz_path = slab_dir / "openmx_slab" / "hamiltonian_d_surface.npz"
@@ -100,7 +110,9 @@ def read_slab(
     surface_ids = [str(s) for s in z["surface_atom_ids"]]
     id_to_node = {sid: i for i, sid in enumerate(surface_ids)}
 
-    sites = _load_sites(slab_dir)
+    sites = _load_sites(
+        slab_dir, allow_missing_site_metadata=allow_missing_site_metadata
+    )
     anchors, energies, kept_site_ids = [], [], []
     for s in sites:
         site_id = s["site_id"]

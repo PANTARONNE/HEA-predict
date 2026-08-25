@@ -1,7 +1,8 @@
 """SSL model: backbone + reconstruction decoders + spin-swap consistency.
 
 MHM decoders (MODEL_DESIGN 8.5.3):
-  - edge decoder: predict masked H_ij block (50 dims) from (x_i, x_j).
+  - edge decoder: predict masked H_ij block (50 dims) from configured final
+    edge/node states.
   - node decoder: predict masked onsite block; onsite is Hermitian, so we
     predict the upper triangle per 5x5 channel and symmetrize on reconstruction.
 
@@ -14,7 +15,13 @@ import torch
 import torch.nn as nn
 
 from ..models.backbone import GraphBackbone
-from .masking import make_masks, corrupt_inputs
+from .masking import (
+    _edge_pair_groups,
+    corrupt_edge_pairs,
+    corrupt_inputs,
+    make_masks,
+    masked_pair_index,
+)
 
 IN_DIM = 2 * 5 * 5  # (avg, spin) x 5 x 5
 
@@ -24,7 +31,8 @@ def _act(name: str) -> nn.Module:
 
 
 class SSLModel(nn.Module):
-    def __init__(self, cfg: dict, backbone: GraphBackbone | None = None):
+    def __init__(self, cfg: dict, backbone: GraphBackbone | None = None,
+                 standardizer=None):
         super().__init__()
         self.cfg = cfg
         if cfg["variant"] != "hamiltonian":
@@ -33,14 +41,50 @@ class SSLModel(nn.Module):
         h = self.backbone.hidden_dim
         act = cfg["model"]["activation"]
         dh = cfg["ssl"]["decoder_hidden"]
-        # edge decoder: [x_i | x_j] -> 50
+        self.edge_decoder_input = cfg["ssl"].get("edge_decoder_input", "nodes")
+        decoder_dims = {"nodes": 2 * h, "edge": h, "edge_nodes": 3 * h}
+        if self.edge_decoder_input not in decoder_dims:
+            raise ValueError(
+                f"unknown ssl.edge_decoder_input {self.edge_decoder_input!r}"
+            )
+        if (
+            self.edge_decoder_input in {"edge", "edge_nodes"}
+            and not self.backbone.mpnn.updates_edges
+        ):
+            raise ValueError(
+                f"ssl.edge_decoder_input={self.edge_decoder_input!r} requires an "
+                "MPNN with contextual edge updates"
+            )
+        # edge decoder: selected final edge/node states -> 50
         self.edge_dec = nn.Sequential(
-            nn.Linear(2 * h, dh), _act(act), nn.Linear(dh, IN_DIM)
+            nn.Linear(decoder_dims[self.edge_decoder_input], dh),
+            _act(act),
+            nn.Linear(dh, IN_DIM),
         )
         # node decoder: x_i -> 50 (onsite block reconstruction)
         self.node_dec = nn.Sequential(
             nn.Linear(h, dh), _act(act), nn.Linear(dh, IN_DIM)
         )
+        self.strict_reverse_pairs = bool(
+            cfg["ssl"].get("strict_reverse_pairs", False)
+        )
+        self.pairwise_edge_corruption = bool(
+            cfg["ssl"].get("pairwise_edge_corruption", False)
+        )
+        self.hermitian_in_ev = False
+        if standardizer is not None:
+            edge_mu = torch.as_tensor(standardizer.edge_mu, dtype=torch.float32)
+            edge_sd = torch.as_tensor(standardizer.edge_sd, dtype=torch.float32)
+            stats_symmetric = (
+                torch.allclose(edge_mu, edge_mu.transpose(-1, -2), atol=1e-6)
+                and torch.allclose(edge_sd, edge_sd.transpose(-1, -2), atol=1e-6)
+            )
+            self.hermitian_in_ev = not stats_symmetric
+        else:
+            edge_mu = torch.empty(0)
+            edge_sd = torch.empty(0)
+        self.register_buffer("edge_mu", edge_mu, persistent=False)
+        self.register_buffer("edge_sd", edge_sd, persistent=False)
 
     def _swap_spin(self, x_flat: torch.Tensor) -> torch.Tensor:
         """Flip sign of the spin channel of a flattened (avg,spin,5,5) tensor."""
@@ -49,8 +93,15 @@ class SSLModel(nn.Module):
         return v.view(-1, IN_DIM)
 
     def forward_mhm(self, data, generator=None):
-        """One MHM forward pass. Returns dict of losses (edge, node)."""
-        node_mask, edge_mask = make_masks(data, self.cfg["ssl"]["mask_ratio"], generator)
+        """One MHM forward pass. Returns node, edge and Hermitian losses."""
+        edge_groups = _edge_pair_groups(data.edge_index.cpu(), data.edge_shift.cpu())
+        node_mask, edge_mask = make_masks(
+            data,
+            self.cfg["ssl"]["mask_ratio"],
+            generator,
+            edge_groups=edge_groups,
+            strict_reverse_pairs=self.strict_reverse_pairs,
+        )
 
         # targets are the ORIGINAL (standardized) blocks
         node_target = data.x[node_mask]
@@ -59,24 +110,53 @@ class SSLModel(nn.Module):
         # BERT-style corruption of the masked inputs
         node_apply_tok, x_corrupt = corrupt_inputs(
             data.x, node_mask, self.cfg["ssl"], generator)
-        edge_apply_tok, e_corrupt = corrupt_inputs(
-            data.edge_attr, edge_mask, self.cfg["ssl"], generator)
+        if self.pairwise_edge_corruption:
+            edge_apply_tok, e_corrupt = corrupt_edge_pairs(
+                data.edge_attr,
+                edge_mask,
+                edge_groups,
+                self.cfg["ssl"],
+                generator,
+                strict_reverse_pairs=self.strict_reverse_pairs,
+            )
+        else:
+            edge_apply_tok, e_corrupt = corrupt_inputs(
+                data.edge_attr, edge_mask, self.cfg["ssl"], generator)
 
-        # temporarily swap in corrupted features
-        data_x_bak, data_e_bak = data.x, data.edge_attr
-        data.x, data.edge_attr = x_corrupt, e_corrupt
-        x0 = self.backbone.node_encoder(data.x, mask=node_apply_tok)
-        e = self.backbone.edge_encoder(data.edge_attr, mask=edge_apply_tok)
-        x = self.backbone.mpnn(x0, data.edge_index, e)
-        data.x, data.edge_attr = data_x_bak, data_e_bak
+        x0 = self.backbone.node_encoder(x_corrupt, mask=node_apply_tok)
+        e0 = self.backbone.edge_encoder(e_corrupt, mask=edge_apply_tok)
+        x, edge_final = self.backbone.mpnn(
+            x0,
+            data.edge_index,
+            e0,
+            edge_shift=data.edge_shift,
+            return_edge_embeddings=True,
+        )
 
         losses = {}
         if edge_mask.any():
             src, dst = data.edge_index[0], data.edge_index[1]
-            pred_e = self.edge_dec(torch.cat([x[src], x[dst]], dim=-1))[edge_mask]
-            losses["mhm_edge"] = nn.functional.mse_loss(pred_e, edge_target)
+            decoder_inputs = {
+                "nodes": torch.cat([x[src], x[dst]], dim=-1),
+                "edge": edge_final,
+                "edge_nodes": torch.cat([edge_final, x[src], x[dst]], dim=-1),
+            }
+            pred_e_all = self.edge_dec(decoder_inputs[self.edge_decoder_input])
+            losses["mhm_edge"] = nn.functional.mse_loss(
+                pred_e_all[edge_mask], edge_target
+            )
+            pair_index = masked_pair_index(
+                edge_groups, edge_mask, self.strict_reverse_pairs
+            )
+            losses["hermitian"] = _hermitian_pair_loss(
+                pred_e_all,
+                pair_index,
+                edge_mu=self.edge_mu if self.hermitian_in_ev else None,
+                edge_sd=self.edge_sd if self.hermitian_in_ev else None,
+            )
         else:
             losses["mhm_edge"] = x.sum() * 0.0
+            losses["hermitian"] = x.sum() * 0.0
         if node_mask.any():
             pred_n = self.node_dec(x)[node_mask]
             pred_n = _symmetrize(pred_n)
@@ -101,3 +181,20 @@ def _symmetrize(flat: torch.Tensor) -> torch.Tensor:
     v = flat.view(-1, 2, 5, 5)
     v = 0.5 * (v + v.transpose(-1, -2))
     return v.reshape(flat.shape)
+
+
+def _hermitian_pair_loss(
+    pred_flat: torch.Tensor,
+    pair_index: torch.Tensor,
+    edge_mu: torch.Tensor | None = None,
+    edge_sd: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """MSE enforcing H_ij(R) = H_ji(-R)^T for real Hamiltonians."""
+    if pair_index.numel() == 0:
+        return pred_flat.sum() * 0.0
+    pred = pred_flat.view(-1, 2, 5, 5)
+    if edge_mu is not None and edge_sd is not None:
+        pred = pred * edge_sd + edge_mu
+    forward = pred[pair_index[0]]
+    reverse_transpose = pred[pair_index[1]].transpose(-1, -2)
+    return nn.functional.mse_loss(forward, reverse_transpose)
