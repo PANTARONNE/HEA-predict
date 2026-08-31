@@ -1,0 +1,19 @@
+# Ablation: SSL pretraining on the SUPERVISED corpus only (no external Ham_p1
+# slabs). ssl_root == supervised_root, so after dedup the pretraining set is
+# exactly the supervised 80% train fold of HamN_p1.
+
+defaults: pretrain_holdout_edge.yaml
+
+data:
+  root: datasets/HamN_p13
+  ssl_root: datasets/HamN_p13
+  supervised_root: datasets/HamN_p13
+  ssl_require_site_metadata: true
+  supervised_require_site_metadata: true
+  require_site_metadata: true
+
+optim:
+  epochs: 300
+
+wandb:
+  tags: [pretrain, mhm, spin, holdout, edge-update, hermitian, suponly-ablation]

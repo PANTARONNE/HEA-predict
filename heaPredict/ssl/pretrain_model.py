@@ -7,7 +7,8 @@ MHM decoders (MODEL_DESIGN 8.5.3):
     predict the upper triangle per 5x5 channel and symmetrize on reconstruction.
 
 Spin-swap consistency (8.5.4): swapping up/down maps avg->avg, spin->-spin.
-We build a swapped view and penalize the difference in node embeddings.
+We build a swapped view and penalize the difference in node embeddings and,
+when the MPNN maintains contextual edge states, in edge embeddings too.
 """
 from __future__ import annotations
 
@@ -37,6 +38,13 @@ class SSLModel(nn.Module):
         self.cfg = cfg
         if cfg["variant"] != "hamiltonian":
             raise ValueError("Hamiltonian SSL requires variant='hamiltonian'")
+        if cfg["graph"]["spin_repr"] != "avg_spin":
+            # _swap_spin negates the second channel, which only implements the
+            # up/down swap under the (avg, spin) representation.
+            raise ValueError(
+                "spin-swap consistency requires graph.spin_repr='avg_spin', got "
+                f"{cfg['graph']['spin_repr']!r}"
+            )
         self.backbone = backbone if backbone is not None else GraphBackbone(cfg)
         h = self.backbone.hidden_dim
         act = cfg["model"]["activation"]
@@ -65,6 +73,18 @@ class SSLModel(nn.Module):
         self.node_dec = nn.Sequential(
             nn.Linear(h, dh), _act(act), nn.Linear(dh, IN_DIM)
         )
+        # Spin-swap consistency on edge states only constrains something
+        # meaningful when the MPNN contextualizes edges. Without edge updates
+        # the final edge state is the raw encoded block, and the constraint
+        # degenerates into "the edge encoder must discard the spin channel".
+        if (
+            float(cfg["ssl"].get("lambda_spin_edge", 0.0)) > 0.0
+            and not self.backbone.mpnn.updates_edges
+        ):
+            raise ValueError(
+                "ssl.lambda_spin_edge > 0 requires an MPNN with contextual "
+                "edge updates"
+            )
         self.strict_reverse_pairs = bool(
             cfg["ssl"].get("strict_reverse_pairs", False)
         )
@@ -165,15 +185,27 @@ class SSLModel(nn.Module):
             losses["mhm_node"] = x.sum() * 0.0
         return losses
 
-    def forward_spin_consistency(self, data):
-        """L_spin: node embeddings should be invariant to global up/down swap."""
-        x_orig = self.backbone(data)
+    def forward_spin_consistency(self, data) -> dict[str, torch.Tensor]:
+        """L_spin: embeddings should be invariant to a global up/down swap.
+
+        Returns {"spin_node", "spin_edge"}. The edge term is only a real
+        constraint when the MPNN contextualizes edges; otherwise it is zero.
+        """
+        x_orig, e_orig = self.backbone.forward_states(data)
         x_bak, e_bak = data.x, data.edge_attr
         data.x = self._swap_spin(data.x)
         data.edge_attr = self._swap_spin(data.edge_attr)
-        x_swap = self.backbone(data)
-        data.x, data.edge_attr = x_bak, e_bak
-        return nn.functional.mse_loss(x_orig, x_swap)
+        try:
+            x_swap, e_swap = self.backbone.forward_states(data)
+        finally:
+            data.x, data.edge_attr = x_bak, e_bak
+
+        losses = {"spin_node": nn.functional.mse_loss(x_orig, x_swap)}
+        if self.backbone.mpnn.updates_edges and e_orig.numel() > 0:
+            losses["spin_edge"] = nn.functional.mse_loss(e_orig, e_swap)
+        else:
+            losses["spin_edge"] = x_orig.sum() * 0.0
+        return losses
 
 
 def _symmetrize(flat: torch.Tensor) -> torch.Tensor:

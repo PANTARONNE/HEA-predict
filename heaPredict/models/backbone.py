@@ -6,7 +6,7 @@ import torch.nn as nn
 
 from .encoders import NodeEncoder, EdgeEncoder
 from .mpnn import build_mpnn
-from .heads import EnergyHead, pool_anchors
+from .heads import EnergyHead, pool_site, site_readout_dim
 
 
 def feature_dimensions(cfg: dict) -> tuple[int, int]:
@@ -56,7 +56,7 @@ class GraphBackbone(nn.Module):
 
 
 class EnergyModel(nn.Module):
-    """Backbone + anchor pooling + energy regression head."""
+    """Backbone + site pooling (anchors, optionally bonds) + regression head."""
 
     def __init__(self, cfg: dict, backbone: GraphBackbone | None = None):
         super().__init__()
@@ -64,13 +64,26 @@ class EnergyModel(nn.Module):
         self.backbone = backbone if backbone is not None else GraphBackbone(cfg)
         m = cfg["model"]
         self.pool_mode = m["pool"]
-        pooled_dim = self.backbone.hidden_dim * (2 if self.pool_mode == "sum_max" else 1)
+        # 'none' keeps the onsite-only readout; 'sym_sum' also reads the three
+        # anchor-anchor bonds. Allowed on the node-only MPNN too, where the
+        # bond states are the encoded H_ij blocks without context -- that is a
+        # deliberate ablation, not a mistake.
+        self.site_edge_readout = m.get("site_edge_readout", "none")
+        pooled_dim = site_readout_dim(
+            self.backbone.hidden_dim, self.pool_mode, self.site_edge_readout
+        )
         self.head = EnergyHead(pooled_dim, m["hidden_dim"], m["activation"], m["dropout"])
 
     def forward(self, data) -> torch.Tensor:
-        x = self.backbone(data)                          # [N_total, H]
-        # site_anchor_index is already offset into the batched node space by
-        # PyG's __inc__ rule (see SlabData.__inc__).
-        anchor = data.site_anchor_index                  # [M_total, 3]
-        z = pool_anchors(x, anchor, self.pool_mode)      # [M_total, .]
+        x, e = self.backbone.forward_states(data)        # [N_total, H], [E_total, H]
+        # site_anchor_index / site_pair_edge_index are already offset into the
+        # batched node / edge space by PyG's __inc__ rule (see SlabData).
+        z = pool_site(
+            x,
+            e,
+            data.site_anchor_index,                      # [M_total, 3]
+            getattr(data, "site_pair_edge_index", None), # [M_total, 3, 2]
+            self.pool_mode,
+            self.site_edge_readout,
+        )
         return self.head(z)                              # [M_total]

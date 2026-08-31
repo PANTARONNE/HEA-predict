@@ -1,0 +1,21 @@
+# Ablation: bond readout WITHOUT contextual edge updates.
+#
+# Inherits mpnn.type=residual from base.yaml, whose MPNN returns the encoded
+# edge features unchanged. The site readout therefore sees EdgeEncoder(H_ij)
+# -- the hopping block itself -- rather than a contextualized bond state.
+#
+# Together with train_holdout.yaml / train_holdout_edge.yaml / _pair.yaml this
+# forms a 2x2 that separates two questions:
+#   does H_ij help at all?          static_pair vs train_holdout
+#   does CONTEXTUALIZING it help?   pair        vs static_pair
+#
+# Requires a residual (node-only) pretrained backbone, i.e. one produced by
+# pretrain_holdout.yaml -- holdout.py rejects a residual_edge checkpoint here.
+
+defaults: train_holdout.yaml
+
+model:
+  site_edge_readout: sym_sum
+
+wandb:
+  tags: [supervised, regression, holdout, pair-readout, no-edge-update]

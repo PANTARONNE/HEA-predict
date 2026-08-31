@@ -12,8 +12,12 @@ ssl:
   corrupt_mask: 0.8
   corrupt_random: 0.1
   corrupt_keep: 0.1
-  # L = L_MHM + lambda_spin * L_spin (+ optional Hermitian term)
+  # L = L_MHM + lambda_spin * L_spin_node + lambda_spin_edge * L_spin_edge
+  #     (+ optional Hermitian term)
   lambda_spin: 1.0
+  # Spin-swap consistency on contextual edge states. Requires an MPNN with
+  # edge updates, so it stays off in the node-only baseline track.
+  lambda_spin_edge: 0.0
   decoder_hidden: 128
 
 optim:

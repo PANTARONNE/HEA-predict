@@ -2,10 +2,6 @@
 
 defaults: train_holdout.yaml
 
-data:
-  # Must match pretrain_holdout_edge.data.supervised_root.
-  root: datasets/HamN_p1
-
 split:
   # Must match the pretraining config.
   seed: 42

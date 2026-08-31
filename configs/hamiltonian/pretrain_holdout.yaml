@@ -3,12 +3,28 @@
 
 defaults: pretrain_base.yaml
 
+data:
+  # Pure self-supervised corpus; slabs overlapping supervised_root are deduplicated.
+  root: datasets/Ham_p13
+  ssl_root: datasets/Ham_p13
+  supervised_root: datasets/HamN_p13
+  ssl_require_site_metadata: false
+  supervised_require_site_metadata: true
+  # The combined pretraining dataset must accept SSL-only slabs without sites.
+  require_site_metadata: false
+
 split:
   scheme: slab_grouped_holdout
   train_ratio: 0.8
   val_ratio: 0.1
   test_ratio: 0.1
   seed: 42
+
+optim:
+  epochs: 150
+
+runtime:
+  batch_size: 8
 
 wandb:
   tags: [pretrain, mhm, spin, holdout]

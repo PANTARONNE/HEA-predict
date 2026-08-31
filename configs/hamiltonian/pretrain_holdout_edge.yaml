@@ -2,16 +2,6 @@
 
 defaults: pretrain_holdout.yaml
 
-data:
-  # Pure self-supervised corpus; slabs overlapping supervised_root are deduplicated.
-  root: datasets/Ham_p123
-  ssl_root: datasets/Ham_p123
-  supervised_root: datasets/HamN_p13
-  ssl_require_site_metadata: false
-  supervised_require_site_metadata: true
-  # The combined pretraining dataset must accept SSL-only slabs without sites.
-  require_site_metadata: false
-
 split:
   # Must match the downstream train_holdout_edge split.seed.
   seed: 42
@@ -26,9 +16,10 @@ ssl:
   pairwise_edge_corruption: true
   strict_reverse_pairs: true
   lambda_hermitian: 1.0
+  lambda_spin_edge: 1.0
 
 optim:
-  epochs: 120
+  epochs: 150
 
 runtime:
   batch_size: 8

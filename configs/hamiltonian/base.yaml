@@ -40,6 +40,8 @@ model:
     norm: layernorm
   # site pooling over the 3 anchor atoms
   pool: sum_max              # [sum | mean | sum_max]
+  # additionally read out the 3 anchor-anchor bonds (H_ij) at the site
+  site_edge_readout: none    # [none | sym_sum]
 
 optim:
   optimizer: adamw

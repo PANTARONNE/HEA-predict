@@ -1,0 +1,10 @@
+# Cross-validated supervised run with the bond-augmented site readout.
+# Controlled A/B against train_cv_edge.yaml: only model.site_edge_readout differs.
+
+defaults: train_cv_edge.yaml
+
+model:
+  site_edge_readout: sym_sum
+
+wandb:
+  tags: [supervised, regression, cv, edge-update, pair-readout]

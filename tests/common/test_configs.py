@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_all_configs_load_with_new_schema():
     paths = sorted((ROOT / "configs").glob("**/*.yaml"))
-    assert len(paths) == 16
+    assert len(paths) == 20
     for path in paths:
         cfg = load_config(path)
         assert cfg["variant"] in {"hamiltonian", "coordinate"}

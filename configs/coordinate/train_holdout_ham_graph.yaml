@@ -1,5 +1,8 @@
 defaults: train_cv_ham_graph.yaml
 
+data:
+  root: datasets/HamN_p13
+
 stage: coordinate_supervised_holdout_hamiltonian_topology
 
 split:

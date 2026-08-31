@@ -4,6 +4,9 @@
 
 defaults: supervised_base.yaml
 
+data:
+  root: datasets/HamN_p13
+
 stage: supervised_holdout
 
 split:
@@ -12,6 +15,9 @@ split:
   val_ratio: 0.1
   test_ratio: 0.1
   seed: 42
+
+train:
+  seeds: [0, 1, 2, 3, 4]
 
 wandb:
   tags: [supervised, regression, holdout]

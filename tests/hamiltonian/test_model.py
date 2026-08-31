@@ -6,6 +6,7 @@ be able to overfit a tiny subset, proving the data/mask/gradient path is wired.
 """
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,9 @@ from torch_geometric.loader import DataLoader
 from heaPredict.data.hamiltonian.dataset import SlabDataset
 from heaPredict.data.hamiltonian.normalize import Standardizer
 from heaPredict.data.hamiltonian.reader import discover_slabs, read_slab
+from heaPredict.graph.hamiltonian import ANCHOR_PAIRS
 from heaPredict.models.backbone import EnergyModel
+from heaPredict.models.heads import pool_site
 from heaPredict.ssl.pretrain_model import SSLModel, _hermitian_pair_loss
 from heaPredict.ssl.masking import _edge_pair_groups, corrupt_edge_pairs
 from heaPredict.utils.config import load_config
@@ -34,6 +37,15 @@ def _small_dataset(n=3):
     return ds, std
 
 
+def _pair_readout_cfg():
+    cfg = load_config(
+        Path(__file__).resolve().parents[2]
+        / "configs" / "hamiltonian" / "train_holdout_pair.yaml"
+    )
+    cfg["graph"]["tau_H_quantile"] = 0.0
+    return cfg
+
+
 def test_batch_anchor_indexing():
     """Anchor indices must offset correctly across a multi-graph batch."""
     ds, std = _small_dataset(3)
@@ -42,6 +54,92 @@ def test_batch_anchor_indexing():
     assert batch.site_anchor_index.max() < batch.x.size(0)
     # per-graph site counts sum to total sites
     assert int(batch.num_sites.sum()) == batch.site_anchor_index.size(0)
+
+
+def test_batch_pair_edge_indexing_offsets_by_edges_not_nodes():
+    """site_pair_edge_index names EDGE ids; PyG's name rule would use nodes."""
+    ds, _ = _small_dataset(3)
+    batch = next(iter(DataLoader(ds, batch_size=3, shuffle=False)))
+    pair_index = batch.site_pair_edge_index
+    assert pair_index.shape == (batch.site_anchor_index.size(0), 3, 2)
+    assert pair_index.max() < batch.edge_attr.size(0)
+
+    # the first site of the second graph must land on that graph's edge block
+    edge_offset = ds[0].edge_index.size(1)
+    first_site_of_graph1 = int(ds[0].site_anchor_index.size(0))
+    assert torch.equal(
+        pair_index[first_site_of_graph1],
+        ds[1].site_pair_edge_index[0] + edge_offset,
+    )
+
+
+def test_pair_readout_is_invariant_to_anchor_permutation():
+    """The gate for the bond readout: all 6 anchor orderings give one answer."""
+    torch.manual_seed(0)
+    hidden = 8
+    node_emb = torch.randn(3, hidden)
+    # complete directed graph on 3 nodes, so every ordering resolves
+    ordered_pairs = [(u, v) for u in range(3) for v in range(3) if u != v]
+    edge_id = {pair: e for e, pair in enumerate(ordered_pairs)}
+    edge_emb = torch.randn(len(ordered_pairs), hidden)
+
+    reference = None
+    for permutation in itertools.permutations(range(3)):
+        anchors = torch.tensor([list(permutation)])
+        pair_index = torch.tensor([[
+            [edge_id[(permutation[a], permutation[b])],
+             edge_id[(permutation[b], permutation[a])]]
+            for a, b in ANCHOR_PAIRS
+        ]])
+        z = pool_site(node_emb, edge_emb, anchors, pair_index,
+                      "sum_max", "sym_sum")
+        assert z.shape == (1, 4 * hidden)
+        if reference is None:
+            reference = z
+        else:
+            assert torch.allclose(z, reference, atol=1e-6), permutation
+
+
+def test_pair_readout_is_invariant_to_bond_direction():
+    """s_p must be symmetric in (forward, reverse); the two states differ."""
+    torch.manual_seed(0)
+    node_emb, edge_emb = torch.randn(3, 8), torch.randn(2, 8)
+    anchors = torch.tensor([[0, 1, 2]])
+    forward = torch.tensor([[[0, 1], [0, 1], [0, 1]]])
+    reverse = torch.tensor([[[1, 0], [1, 0], [1, 0]]])
+    assert not torch.allclose(edge_emb[0], edge_emb[1])
+    assert torch.allclose(
+        pool_site(node_emb, edge_emb, anchors, forward, "sum_max", "sym_sum"),
+        pool_site(node_emb, edge_emb, anchors, reverse, "sum_max", "sym_sum"),
+    )
+
+
+def test_pair_readout_widens_head_and_feeds_gradient_to_edges():
+    ds, _ = _small_dataset(2)
+    batch = next(iter(DataLoader(ds, batch_size=2, shuffle=False)))
+    hidden = CFG["model"]["hidden_dim"]
+
+    assert EnergyModel(CFG).head.net[0].in_features == 2 * hidden
+
+    model = EnergyModel(_pair_readout_cfg())
+    assert model.head.net[0].in_features == 4 * hidden
+    out = model(batch)
+    assert out.shape == batch.y.shape
+    assert torch.isfinite(out).all()
+
+    out.sum().backward()
+    edge_encoder_grad = model.backbone.edge_encoder.net[0].weight.grad
+    assert edge_encoder_grad is not None
+    assert edge_encoder_grad.abs().sum() > 0
+
+
+def test_pair_readout_reports_missing_pair_index():
+    ds, _ = _small_dataset(1)
+    batch = next(iter(DataLoader(ds, batch_size=1, shuffle=False)))
+    del batch.site_pair_edge_index
+
+    with pytest.raises(ValueError, match="site_pair_edge_index"):
+        EnergyModel(_pair_readout_cfg())(batch)
 
 
 def test_energy_model_forward():
@@ -84,8 +182,56 @@ def test_ssl_masks_and_forward():
     ]
     assert edge_update_gradients
     assert all(gradient is not None for gradient in edge_update_gradients)
-    lspin = model.forward_spin_consistency(batch)
-    assert torch.isfinite(lspin)
+    spin = model.forward_spin_consistency(batch)
+    assert set(spin) == {"spin_node", "spin_edge"}
+    assert all(torch.isfinite(loss) for loss in spin.values())
+
+
+def _pretrain_cfg(name: str):
+    return load_config(
+        Path(__file__).resolve().parents[2] / "configs" / "hamiltonian" / name
+    )
+
+
+def test_spin_edge_consistency_is_active_and_differentiable():
+    """The edge term must be a real constraint, not a constant zero."""
+    ds, std = _small_dataset(2)
+    batch = next(iter(DataLoader(ds, batch_size=2, shuffle=False)))
+    model = SSLModel(_pretrain_cfg("pretrain_cv_edge.yaml"), standardizer=std)
+    model.eval()  # dropout would otherwise make both views differ by noise
+
+    spin = model.forward_spin_consistency(batch)
+    assert spin["spin_edge"].item() > 0.0, "untrained edge states must not match"
+
+    spin["spin_edge"].backward()
+    edge_update_gradients = [
+        parameter.grad
+        for name, parameter in model.backbone.mpnn.named_parameters()
+        if "edge_upd" in name
+    ]
+    assert edge_update_gradients
+    assert all(gradient is not None for gradient in edge_update_gradients)
+
+
+def test_spin_edge_consistency_off_without_edge_updates():
+    """The node-only track keeps its original loss: edge term is exactly zero."""
+    ds, std = _small_dataset(2)
+    batch = next(iter(DataLoader(ds, batch_size=2, shuffle=False)))
+    cfg = _pretrain_cfg("pretrain_cv.yaml")
+    assert cfg["ssl"]["lambda_spin_edge"] == 0.0
+    assert cfg["model"]["mpnn"]["type"] == "residual"
+
+    spin = SSLModel(cfg, standardizer=std).forward_spin_consistency(batch)
+    assert spin["spin_edge"].item() == 0.0
+
+
+def test_spin_edge_weight_rejects_non_edge_updating_mpnn():
+    _, std = _small_dataset(1)
+    cfg = _pretrain_cfg("pretrain_cv.yaml")
+    cfg["ssl"]["lambda_spin_edge"] = 1.0
+
+    with pytest.raises(ValueError, match="contextual edge updates"):
+        SSLModel(cfg, standardizer=std)
 
 
 def test_pairwise_corruption_masks_both_directions_together():

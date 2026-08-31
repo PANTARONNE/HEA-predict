@@ -1,0 +1,14 @@
+# Holdout supervised run with the bond-augmented site readout.
+# Identical to train_holdout_edge.yaml except for model.site_edge_readout, so
+# the two form a controlled A/B on the readout alone (same backbone, same
+# split, same seeds, same pretrained checkpoint).
+
+defaults: train_holdout_edge.yaml
+
+model:
+  # z_s = concat(sum_a x_a, max_a x_a, sum_p s_p, max_p s_p),
+  # s_p = (e_{u->v} + e_{v->u}) / 2 over the 3 anchor bonds.
+  site_edge_readout: sym_sum
+
+wandb:
+  tags: [supervised, regression, holdout, edge-update, pair-readout]

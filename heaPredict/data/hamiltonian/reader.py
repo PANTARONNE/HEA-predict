@@ -11,6 +11,19 @@ The npz produced upstream already contains energy-aligned graph tensors:
 
 Site anchors: fcc_sites.jsonl gives each site's `top_atom_ids` (3 atom_id
 strings), which map directly into surface_atom_ids -> node index in [0, N).
+A hollow triangle may wrap across the periodic boundary, so each of its three
+bonds also needs a cell translation. `site_pair_shift[m, p]` is the in-plane
+integer translation of the closest periodic image for bond p of site m, in
+`ANCHOR_PAIRS` order and in the same convention as npz `edge_shift`: an edge
+(i, j, R) couples atom i in the home cell to atom j translated by R.
+
+Two things this derivation must NOT do. It cannot use the site's own
+`frac_x`/`frac_y`, which disagree with `positions` for roughly half the sites.
+And it cannot round fractional differences component-wise, because the surface
+cell is hexagonal and its metric tensor is not diagonal; candidate images are
+scored by true Cartesian distance instead. Bonds are resolved independently
+per pair rather than through per-anchor translations, because a few upstream
+triangles are not compact and admit no consistent single-triangle gauge.
 Labels: adsorbates/N/site_XXXX/adsorption_energy.json -> adsorption_energy_eV.
 Non-finite / null energies are dropped (documented in MODEL_DESIGN.md 9.1).
 """
@@ -22,6 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+from ...graph.hamiltonian import ANCHOR_PAIRS
 
 ORBITAL_ORDER = ("dxy", "dyz", "dz2", "dxz", "dx2-y2")
 
@@ -35,6 +50,7 @@ class SlabRecord:
     edge_h: np.ndarray            # [E, 2, 5, 5] up/down
     surface_atom_ids: list[str]   # node IDs, index-aligned with node_h
     site_anchor_index: np.ndarray  # [M, 3] node indices in [0, N)
+    site_pair_shift: np.ndarray   # [M, 3, 3] cell translation per bond (ANCHOR_PAIRS)
     energy: np.ndarray            # [M] finite eV labels
     site_ids: list[str] = field(default_factory=list)
     meta: dict = field(default_factory=dict)
@@ -50,6 +66,56 @@ class SlabRecord:
 
 def _is_finite_number(x) -> bool:
     return isinstance(x, (int, float)) and math.isfinite(x)
+
+
+_IN_PLANE_IMAGES = np.array(
+    [[dx, dy, 0.0] for dx in (-1, 0, 1) for dy in (-1, 0, 1)], dtype=np.float64
+)
+
+
+def _minimum_image_shift(frac_delta: np.ndarray, cell: np.ndarray) -> np.ndarray:
+    """In-plane integer n minimising the Cartesian length of (frac_delta + n).
+
+    Component-wise rounding is only correct for an orthogonal cell; these
+    surface cells are hexagonal, so candidates around the rounded guess are
+    scored by true Cartesian distance instead.
+    """
+    guess = -np.round(frac_delta)
+    guess[2] = 0.0
+    candidates = guess + _IN_PLANE_IMAGES
+    lengths = np.linalg.norm((frac_delta + candidates) @ cell, axis=1)
+    return candidates[int(np.argmin(lengths))]
+
+
+def _derive_pair_shifts(nodes: list[int], surface_frac: np.ndarray,
+                        cell: np.ndarray, edge_keys: set,
+                        slab_id: str, site_id: str) -> tuple[np.ndarray, float]:
+    """Cell translation of each of the site's three bonds, as [3, 3] integers.
+
+    Every resulting bond must exist in the Hamiltonian edge list together with
+    its Hermitian partner, which is what turns the geometric derivation into a
+    checked fact rather than a silent assumption.
+
+    Also returns the longest bond in Angstrom, for QC: a genuine fcc hollow has
+    three mutual nearest neighbours, so a large value means the upstream site
+    metadata does not describe a compact triangle.
+    """
+    shifts = np.zeros((3, 3), dtype=np.int64)
+    longest = 0.0
+    for p, (a, b) in enumerate(ANCHOR_PAIRS):
+        u, v = nodes[a], nodes[b]
+        offset = _minimum_image_shift(surface_frac[v] - surface_frac[u], cell)
+        R = tuple(int(x) for x in offset)
+        negR = tuple(-x for x in R)
+        if (u, v, R) not in edge_keys or (v, u, negR) not in edge_keys:
+            raise ValueError(
+                f"{slab_id}/{site_id}: anchor bond ({u}, {v}, R={R}) is "
+                "absent from the Hamiltonian edge list"
+            )
+        shifts[p] = offset.astype(np.int64)
+        separation = (surface_frac[v] + offset - surface_frac[u]) @ cell
+        longest = max(longest, float(np.linalg.norm(separation)))
+    return shifts, longest
 
 
 def _load_sites(
@@ -113,7 +179,19 @@ def read_slab(
     sites = _load_sites(
         slab_dir, allow_missing_site_metadata=allow_missing_site_metadata
     )
-    anchors, energies, kept_site_ids = [], [], []
+    cell, surface_frac, edge_keys = None, None, None
+    if sites:
+        cell = np.asarray(z["cell"], dtype=np.float64)
+        positions = np.asarray(z["positions"], dtype=np.float64)
+        surface_global = np.asarray(z["surface_global_indices"]).astype(int)
+        surface_frac = (positions @ np.linalg.inv(cell))[surface_global]  # [N, 3]
+        edge_keys = {
+            (int(edge_index[0, e]), int(edge_index[1, e]),
+             tuple(int(x) for x in edge_shift[e]))
+            for e in range(edge_index.shape[1])
+        }
+    anchors, pair_shifts, energies, kept_site_ids = [], [], [], []
+    longest_anchor_bond = 0.0
     for s in sites:
         site_id = s["site_id"]
         top_ids = s["top_atom_ids"]
@@ -125,11 +203,16 @@ def read_slab(
             raise ValueError(f"{slab_id}/{site_id}: anchor {e} not in surface_atom_ids")
         if len(set(idx)) != 3:
             raise ValueError(f"{slab_id}/{site_id}: anchors not distinct: {idx}")
+        shifts, bond_length = _derive_pair_shifts(
+            idx, surface_frac, cell, edge_keys, slab_id, site_id
+        )
+        longest_anchor_bond = max(longest_anchor_bond, bond_length)
 
         e = _load_energy(slab_dir, adsorbate, site_id, energy_key)
         if drop_nonfinite_labels and not _is_finite_number(e):
             continue
         anchors.append(idx)
+        pair_shifts.append(shifts)
         energies.append(float(e) if _is_finite_number(e) else float("nan"))
         kept_site_ids.append(site_id)
 
@@ -139,6 +222,10 @@ def read_slab(
         "qc_status": str(z["qc_status"]),
         "max_hermitian_error_eV": float(z["max_hermitian_error_eV"]),
         "n_dropped_sites": len(sites) - len(kept_site_ids),
+        # QC: a genuine fcc hollow has three mutual nearest neighbours (~2.7 A
+        # here), so a large value flags site metadata that is not a compact
+        # triangle. Reported, not enforced -- the graph is still well defined.
+        "max_anchor_bond_A": longest_anchor_bond,
     }
     return SlabRecord(
         slab_id=slab_id,
@@ -148,6 +235,7 @@ def read_slab(
         edge_h=edge_h,
         surface_atom_ids=surface_ids,
         site_anchor_index=np.asarray(anchors, dtype=np.int64).reshape(-1, 3),
+        site_pair_shift=np.asarray(pair_shifts, dtype=np.int64).reshape(-1, 3, 3),
         energy=np.asarray(energies, dtype=np.float64).reshape(-1),
         site_ids=kept_site_ids,
         meta=meta,

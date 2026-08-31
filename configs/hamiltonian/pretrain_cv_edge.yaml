@@ -12,6 +12,7 @@ ssl:
   pairwise_edge_corruption: true
   strict_reverse_pairs: true
   lambda_hermitian: 1.0
+  lambda_spin_edge: 1.0
 
 wandb:
   tags: [pretrain, mhm, spin, edge-update, hermitian]

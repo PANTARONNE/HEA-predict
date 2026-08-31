@@ -9,7 +9,8 @@ import pytest
 from heaPredict.data.hamiltonian.reader import read_slab, discover_slabs
 from heaPredict.data.hamiltonian.normalize import Standardizer
 from heaPredict.graph.hamiltonian import (
-    spin_transform, edge_strength, hamiltonian_cutoff, build_graph, build_topology, _pair_key,
+    ANCHOR_PAIRS, spin_transform, edge_strength, hamiltonian_cutoff, build_graph,
+    build_topology, _pair_key,
 )
 
 ROOT = Path(__file__).resolve().parents[2] / "datasets" / "HamN_p1"
@@ -41,6 +42,84 @@ def test_read_slab_shapes_and_finite_labels():
     assert rec.site_anchor_index.min() >= 0
 
 
+def test_pair_shifts_are_integral_and_bond_consistent():
+    """Derived shifts must reproduce real (u, v, R) bonds in the raw edge list."""
+    rec = read_slab(_first_slab())
+    assert rec.site_pair_shift.shape == (rec.n_sites, 3, 3)
+    assert np.issubdtype(rec.site_pair_shift.dtype, np.integer)
+    assert (rec.site_pair_shift[:, :, 2] == 0).all(), "slabs wrap in-plane only"
+
+    raw = {
+        (int(rec.edge_index[0, e]), int(rec.edge_index[1, e]),
+         tuple(int(x) for x in rec.edge_shift[e]))
+        for e in range(rec.edge_index.shape[1])
+    }
+    for anchors, shifts in zip(rec.site_anchor_index, rec.site_pair_shift):
+        for p, (a, b) in enumerate(ANCHOR_PAIRS):
+            u, v = int(anchors[a]), int(anchors[b])
+            R = tuple(int(x) for x in shifts[p])
+            assert (u, v, R) in raw
+            assert (v, u, tuple(-x for x in R)) in raw
+
+
+def test_pair_shifts_pick_the_nearest_periodic_image():
+    """Hexagonal cells break component-wise rounding; bonds must stay compact."""
+    rec = read_slab(_first_slab())
+    z = np.load(
+        _first_slab() / "openmx_slab" / "hamiltonian_d_surface.npz", allow_pickle=True
+    )
+    cell = np.asarray(z["cell"], dtype=np.float64)
+    surface = np.asarray(z["surface_global_indices"]).astype(int)
+    frac = (np.asarray(z["positions"], dtype=np.float64) @ np.linalg.inv(cell))[surface]
+
+    lengths = []
+    for anchors, shifts in zip(rec.site_anchor_index, rec.site_pair_shift):
+        for p, (a, b) in enumerate(ANCHOR_PAIRS):
+            u, v = int(anchors[a]), int(anchors[b])
+            lengths.append(
+                np.linalg.norm((frac[v] + shifts[p] - frac[u]) @ cell)
+            )
+    lengths = np.asarray(lengths)
+    # a genuine fcc hollow is three mutual nearest neighbours (~2.7 A here)
+    assert np.median(lengths) < 3.0
+    assert rec.meta["max_anchor_bond_A"] == pytest.approx(lengths.max())
+
+
+def test_site_pair_edge_index_points_at_the_right_bonds():
+    rec = read_slab(_first_slab())
+    g = build_graph(rec, tau_H=0.0, k_min=3, k_max=12)
+    pair_index = g["site_pair_edge_index"]
+    assert pair_index.shape == (rec.n_sites, 3, 2)
+    assert pair_index.max() < g["edge_index"].shape[1]
+
+    for m, (anchors, shifts) in enumerate(
+        zip(rec.site_anchor_index, rec.site_pair_shift)
+    ):
+        for p, (a, b) in enumerate(ANCHOR_PAIRS):
+            forward, reverse = pair_index[m, p]
+            u, v = int(anchors[a]), int(anchors[b])
+            R = shifts[p]
+            assert tuple(g["edge_index"][:, forward]) == (u, v)
+            assert np.array_equal(g["edge_shift"][forward], R)
+            # the reverse id must be the Hermitian partner (j, i, -R)
+            assert tuple(g["edge_index"][:, reverse]) == (v, u)
+            assert np.array_equal(g["edge_shift"][reverse], -R)
+
+
+def test_anchor_bonds_survive_an_aggressive_cutoff():
+    """Protection must hold under a tau_H that would otherwise drop everything."""
+    rec = read_slab(_first_slab())
+    strict = build_graph(rec, tau_H=1e9, k_min=3, k_max=3)
+    # would raise inside site_pair_edge_index if any anchor bond were dropped
+    assert strict["site_pair_edge_index"].shape == (rec.n_sites, 3, 2)
+
+    # without protection the same cutoff keeps strictly fewer edges, i.e. the
+    # protection is doing real work rather than being a no-op here
+    unprotected = build_topology(rec, tau_H=1e9, k_min=3, k_max=3,
+                                 protect_anchor_pairs=False)
+    assert unprotected["n_edges_kept"] < strict["n_edges_kept"]
+
+
 def test_read_slab_can_explicitly_allow_missing_site_metadata():
     directories = discover_slabs(PRETRAIN_ROOT, require_site_metadata=False)
     directory = next(
@@ -54,6 +133,7 @@ def test_read_slab_can_explicitly_allow_missing_site_metadata():
     assert rec.n_nodes > 0
     assert rec.n_sites == 0
     assert rec.site_anchor_index.shape == (0, 3)
+    assert rec.site_pair_shift.shape == (0, 3, 3)
     assert rec.energy.shape == (0,)
 
 

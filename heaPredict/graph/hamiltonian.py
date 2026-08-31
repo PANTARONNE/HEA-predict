@@ -50,6 +50,27 @@ def _pair_key(edge_index: np.ndarray, edge_shift: np.ndarray):
     return keys
 
 
+ANCHOR_PAIRS = ((0, 1), (0, 2), (1, 2))
+
+
+def site_anchor_pair_keys(site_anchor_index: np.ndarray,
+                          site_pair_shift: np.ndarray) -> set:
+    """Canonical Hermitian keys of the three bonds of every hollow triangle.
+
+    ``site_pair_shift[m, p]`` is the translation of bond p in ``ANCHOR_PAIRS``
+    order; the key is the undirected form used by ``_pair_key`` so it can be
+    compared against edge pair-groups directly.
+    """
+    keys = set()
+    for anchors, shifts in zip(site_anchor_index, site_pair_shift):
+        for p, (a, b) in enumerate(ANCHOR_PAIRS):
+            u, v = int(anchors[a]), int(anchors[b])
+            R = tuple(int(x) for x in shifts[p])
+            negR = tuple(-x for x in R)
+            keys.add(min((u, v, R), (v, u, negR)))
+    return keys
+
+
 def hamiltonian_cutoff(
     edge_index: np.ndarray,
     edge_shift: np.ndarray,
@@ -58,6 +79,7 @@ def hamiltonian_cutoff(
     k_min: int = 3,
     k_max: int = 12,
     keep_reverse_pairs: bool = True,
+    protected_keys: set | None = None,
 ) -> np.ndarray:
     """Return a boolean mask over edges to keep.
 
@@ -69,11 +91,19 @@ def hamiltonian_cutoff(
       - each node participates in <= k_max kept pairs (drop weakest if over).
     Because keeping a pair gives *both* endpoints an out-edge, enforcing k_min
     at node level cannot leave any node isolated.
+
+    ``protected_keys`` (canonical Hermitian keys, see ``site_anchor_pair_keys``)
+    are kept unconditionally and are exempt from the k_max cap, so a site's
+    three anchor-anchor bonds survive any tau_H / k_max choice.
     """
     E = edge_index.shape[1]
     s = edge_strength(edge_h_updown)
 
     if not keep_reverse_pairs:
+        if protected_keys:
+            raise ValueError(
+                "protected anchor-pair edges require keep_reverse_pairs=True"
+            )
         keep = s > tau_H
         return _enforce_degree_directed(edge_index, s, keep, k_min, k_max)
 
@@ -82,12 +112,18 @@ def hamiltonian_cutoff(
     groups: dict = {}
     for e, k in enumerate(keys):
         groups.setdefault(k, []).append(e)
+    group_keys = list(groups.keys())
     group_list = list(groups.values())
     # per-group strength = max member strength; endpoints = the two nodes
     grp_strength = np.array([max(s[e] for e in es) for es in group_list])
     grp_nodes = [(_endpoints(edge_index, es)) for es in group_list]
 
-    keep_grp = grp_strength > tau_H
+    protected = np.array(
+        [key in protected_keys for key in group_keys] if protected_keys
+        else [False] * len(group_list),
+        dtype=bool,
+    )
+    keep_grp = (grp_strength > tau_H) | protected
 
     # k_min: ensure each node in >= k_min kept groups
     n_nodes = int(edge_index.max()) + 1
@@ -103,10 +139,14 @@ def hamiltonian_cutoff(
                 break
             keep_grp[g] = True
 
-    # k_max: cap each node's kept groups to the strongest k_max
+    # k_max: cap each node's kept groups to the strongest k_max. Protected
+    # anchor bonds consume budget but are never dropped, so a node's degree can
+    # only exceed k_max when it has more than k_max protected bonds.
     for node, gis in order_by_node.items():
         kept = sorted([g for g in gis if keep_grp[g]], key=lambda g: -grp_strength[g])
-        for g in kept[k_max:]:
+        budget = max(k_max - sum(1 for g in kept if protected[g]), 0)
+        droppable = [g for g in kept if not protected[g]]
+        for g in droppable[budget:]:
             keep_grp[g] = False
 
     keep = np.zeros(E, dtype=bool)
@@ -155,14 +195,51 @@ def resolve_tau_from_quantile(records, quantile: float) -> float:
     return float(np.quantile(alls, quantile))
 
 
+def site_pair_edge_index(edge_index: np.ndarray, edge_shift: np.ndarray,
+                         site_anchor_index: np.ndarray,
+                         site_pair_shift: np.ndarray) -> np.ndarray:
+    """Map each site's three anchor bonds onto directed edge ids.
+
+    Returns ``[M, 3, 2]``: for pair p = (u, v) in ``ANCHOR_PAIRS`` order, entry
+    ``[m, p]`` is ``(id of (u, v, R), id of (v, u, -R))``. Both directions
+    always exist because the graph keeps Hermitian partners together; a missing
+    edge means the shifts disagree with the topology and is a data error.
+    """
+    lookup = {
+        (int(edge_index[0, e]), int(edge_index[1, e]),
+         tuple(int(x) for x in edge_shift[e])): e
+        for e in range(edge_index.shape[1])
+    }
+    out = np.zeros((site_anchor_index.shape[0], 3, 2), dtype=np.int64)
+    for m, (anchors, shifts) in enumerate(zip(site_anchor_index, site_pair_shift)):
+        for p, (a, b) in enumerate(ANCHOR_PAIRS):
+            u, v = int(anchors[a]), int(anchors[b])
+            R = tuple(int(x) for x in shifts[p])
+            negR = tuple(-x for x in R)
+            try:
+                out[m, p] = (lookup[(u, v, R)], lookup[(v, u, negR)])
+            except KeyError as exc:
+                raise ValueError(
+                    f"site {m}: no Hamiltonian edge for anchor bond "
+                    f"({u}, {v}, R={R}); missing key {exc.args[0]}"
+                ) from exc
+    return out
+
+
 def build_topology(record, tau_H: float = 0.0, k_min: int = 3,
-                   k_max: int = 12, keep_reverse_pairs: bool = True) -> dict:
+                   k_max: int = 12, keep_reverse_pairs: bool = True,
+                   protect_anchor_pairs: bool = True) -> dict:
     """Return the exact post-cutoff topology used by the Hamiltonian model.
 
     Keeping topology construction separate from feature construction allows a
     controlled non-Hamiltonian feature ablation to reuse the same node order,
     directed periodic edges and edge ordering.
     """
+    protected_keys = None
+    if protect_anchor_pairs and record.n_sites > 0:
+        protected_keys = site_anchor_pair_keys(
+            record.site_anchor_index, record.site_pair_shift
+        )
     mask = hamiltonian_cutoff(
         record.edge_index,
         record.edge_shift,
@@ -171,6 +248,7 @@ def build_topology(record, tau_H: float = 0.0, k_min: int = 3,
         k_min=k_min,
         k_max=k_max,
         keep_reverse_pairs=keep_reverse_pairs,
+        protected_keys=protected_keys,
     )
     return {
         "edge_index": record.edge_index[:, mask].astype(np.int64, copy=True),
@@ -182,13 +260,18 @@ def build_topology(record, tau_H: float = 0.0, k_min: int = 3,
 
 
 def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
-                k_min: int = 3, k_max: int = 12, keep_reverse_pairs: bool = True):
+                k_min: int = 3, k_max: int = 12, keep_reverse_pairs: bool = True,
+                protect_anchor_pairs: bool = True):
     """Produce model-ready numpy tensors from a SlabRecord.
 
     Returns dict with:
       node_x   [N, 2, 5, 5] (avg,spin) or [N, 2, 5, 5] up/down if spin_repr=up_down
       edge_index [2, E'], edge_shift [E', 3], edge_x [E', 2, 5, 5]
-      site_anchor_index [M, 3], energy [M]
+      site_anchor_index [M, 3], site_pair_edge_index [M, 3, 2], energy [M]
+
+    ``site_pair_edge_index`` refers to post-cutoff edge ids, so it is only
+    well-defined when the anchor bonds survive the cutoff; keep
+    ``protect_anchor_pairs=True`` unless you are deliberately ablating that.
     """
     topology = build_topology(
         record,
@@ -196,6 +279,7 @@ def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
         k_min=k_min,
         k_max=k_max,
         keep_reverse_pairs=keep_reverse_pairs,
+        protect_anchor_pairs=protect_anchor_pairs,
     )
     mask = topology["edge_mask"]
     eh = record.edge_h[mask]
@@ -215,6 +299,12 @@ def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
         "edge_shift": topology["edge_shift"],
         "edge_x": edge_x.astype(np.float32),
         "site_anchor_index": record.site_anchor_index.astype(np.int64),
+        "site_pair_edge_index": site_pair_edge_index(
+            topology["edge_index"],
+            topology["edge_shift"],
+            record.site_anchor_index,
+            record.site_pair_shift,
+        ),
         "energy": record.energy.astype(np.float32),
         "n_edges_kept": topology["n_edges_kept"],
         "n_edges_total": topology["n_edges_total"],

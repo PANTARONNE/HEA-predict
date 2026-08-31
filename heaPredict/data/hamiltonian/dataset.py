@@ -23,17 +23,21 @@ class SlabData(Data):
     - site_anchor_index also refers to node indices, so it must increment by
       num_nodes too. PyG's name-based rule already increments any attr whose
       key contains 'index'; we make that explicit and correct here.
+    - site_pair_edge_index refers to EDGE ids, so it must increment by
+      num_edges. The name-based rule would wrongly offset it by num_nodes.
     - edge_shift / y / y_raw / num_sites concatenate without incrementing.
     """
 
     def __inc__(self, key, value, *args, **kwargs):
         if key == "site_anchor_index":
             return self.num_nodes
+        if key == "site_pair_edge_index":
+            return self.num_edges
         return super().__inc__(key, value, *args, **kwargs)
 
     def __cat_dim__(self, key, value, *args, **kwargs):
-        if key in ("site_anchor_index",):
-            return 0  # [M, 3] -> concat along sites
+        if key in ("site_anchor_index", "site_pair_edge_index"):
+            return 0  # [M, ...] -> concat along sites
         return super().__cat_dim__(key, value, *args, **kwargs)
 
 
@@ -58,6 +62,9 @@ def graph_to_data(g: dict, slab_id: str, standardizer=None) -> Data:
     data.num_nodes = N
     data.edge_shift = torch.from_numpy(g["edge_shift"])
     data.site_anchor_index = torch.from_numpy(g["site_anchor_index"])   # [M, 3]
+    data.site_pair_edge_index = torch.from_numpy(
+        g["site_pair_edge_index"]
+    )                                                                   # [M, 3, 2]
     data.y = torch.from_numpy(y.astype(np.float32))                     # [M] normalized
     data.y_raw = torch.from_numpy(energy.astype(np.float32))            # [M] eV
     data.num_sites = torch.tensor([g["site_anchor_index"].shape[0]], dtype=torch.long)
