@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .geometry import gaussian_rbf, periodic_edge_displacements
+
 
 def spin_transform(h_updown: np.ndarray) -> np.ndarray:
     """[..., 2, 5, 5] up/down -> [..., 2, 5, 5] (avg, spin).
@@ -54,16 +56,21 @@ ANCHOR_PAIRS = ((0, 1), (0, 2), (1, 2))
 
 
 def site_anchor_pair_keys(site_anchor_index: np.ndarray,
-                          site_pair_shift: np.ndarray) -> set:
-    """Canonical Hermitian keys of the three bonds of every hollow triangle.
+                          site_pair_shift: np.ndarray,
+                          site_anchor_mask: np.ndarray | None = None) -> set:
+    """Canonical Hermitian keys of every site's valid anchor bonds.
 
     ``site_pair_shift[m, p]`` is the translation of bond p in ``ANCHOR_PAIRS``
     order; the key is the undirected form used by ``_pair_key`` so it can be
     compared against edge pair-groups directly.
     """
     keys = set()
-    for anchors, shifts in zip(site_anchor_index, site_pair_shift):
+    for m, (anchors, shifts) in enumerate(zip(site_anchor_index, site_pair_shift)):
         for p, (a, b) in enumerate(ANCHOR_PAIRS):
+            if site_anchor_mask is not None and not (
+                site_anchor_mask[m, a] and site_anchor_mask[m, b]
+            ):
+                continue
             u, v = int(anchors[a]), int(anchors[b])
             R = tuple(int(x) for x in shifts[p])
             negR = tuple(-x for x in R)
@@ -197,13 +204,15 @@ def resolve_tau_from_quantile(records, quantile: float) -> float:
 
 def site_pair_edge_index(edge_index: np.ndarray, edge_shift: np.ndarray,
                          site_anchor_index: np.ndarray,
-                         site_pair_shift: np.ndarray) -> np.ndarray:
-    """Map each site's three anchor bonds onto directed edge ids.
+                         site_pair_shift: np.ndarray,
+                         site_anchor_mask: np.ndarray | None = None) -> np.ndarray:
+    """Map valid anchor bonds onto directed edge ids, with masked padding.
 
     Returns ``[M, 3, 2]``: for pair p = (u, v) in ``ANCHOR_PAIRS`` order, entry
     ``[m, p]`` is ``(id of (u, v, R), id of (v, u, -R))``. Both directions
     always exist because the graph keeps Hermitian partners together; a missing
     edge means the shifts disagree with the topology and is a data error.
+    Invalid pair slots contain zero and must be excluded using site_pair_mask.
     """
     lookup = {
         (int(edge_index[0, e]), int(edge_index[1, e]),
@@ -213,6 +222,10 @@ def site_pair_edge_index(edge_index: np.ndarray, edge_shift: np.ndarray,
     out = np.zeros((site_anchor_index.shape[0], 3, 2), dtype=np.int64)
     for m, (anchors, shifts) in enumerate(zip(site_anchor_index, site_pair_shift)):
         for p, (a, b) in enumerate(ANCHOR_PAIRS):
+            if site_anchor_mask is not None and not (
+                site_anchor_mask[m, a] and site_anchor_mask[m, b]
+            ):
+                continue  # unused slots are safe indices, excluded by site_pair_mask
             u, v = int(anchors[a]), int(anchors[b])
             R = tuple(int(x) for x in shifts[p])
             negR = tuple(-x for x in R)
@@ -238,7 +251,8 @@ def build_topology(record, tau_H: float = 0.0, k_min: int = 3,
     protected_keys = None
     if protect_anchor_pairs and record.n_sites > 0:
         protected_keys = site_anchor_pair_keys(
-            record.site_anchor_index, record.site_pair_shift
+            record.site_anchor_index, record.site_pair_shift,
+            getattr(record, "site_anchor_mask", None),
         )
     mask = hamiltonian_cutoff(
         record.edge_index,
@@ -259,15 +273,55 @@ def build_topology(record, tau_H: float = 0.0, k_min: int = 3,
     }
 
 
+def edge_geometry_features(record, edge_index: np.ndarray, edge_shift: np.ndarray,
+                           mode: str = "none", rbf_cutoff: float = 7.5,
+                           n_rbf: int = 50, smooth_cutoff: bool = True):
+    """Optional geometric edge features on the Hamiltonian topology.
+
+    The Hamiltonian blocks carry chemistry but no geometry: within the nearest
+    shell (d < 3 A) the measured correlation between bond length and edge
+    strength is only -0.27, so distance is complementary information rather
+    than a redundant restatement of H_ij. Returns (features [E, n_rbf],
+    distances [E], displacement vectors [E, 3]), or a triple of None.
+
+    The raw displacement vectors are returned alongside the invariant features
+    because equivariant architectures need them; invariant ones ignore them.
+    """
+    if mode == "none":
+        return None, None, None
+    if mode != "rbf":
+        raise ValueError(f"unknown graph.edge_geometry {mode!r}")
+    if record.fractional_positions.shape[0] != record.n_nodes:
+        raise ValueError(
+            f"{record.slab_id}: geometry requires fractional positions for all "
+            f"{record.n_nodes} nodes, got {record.fractional_positions.shape[0]}"
+        )
+    displacements = periodic_edge_displacements(
+        record.fractional_positions, record.cell, edge_index, edge_shift
+    )
+    distances = np.linalg.norm(displacements, axis=1).astype(np.float32)
+    if distances.size and (
+        not np.isfinite(distances).all() or (distances <= 1e-8).any()
+    ):
+        raise ValueError(f"{record.slab_id}: invalid Hamiltonian edge distance")
+    features = gaussian_rbf(
+        distances, cutoff=rbf_cutoff, n_rbf=n_rbf, smooth_cutoff=smooth_cutoff
+    )
+    return features, distances, displacements.astype(np.float32)
+
+
 def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
                 k_min: int = 3, k_max: int = 12, keep_reverse_pairs: bool = True,
-                protect_anchor_pairs: bool = True):
+                protect_anchor_pairs: bool = True, edge_geometry: str = "none",
+                geometry_rbf_cutoff: float = 7.5, geometry_n_rbf: int = 50,
+                geometry_smooth_cutoff: bool = True):
     """Produce model-ready numpy tensors from a SlabRecord.
 
     Returns dict with:
       node_x   [N, 2, 5, 5] (avg,spin) or [N, 2, 5, 5] up/down if spin_repr=up_down
       edge_index [2, E'], edge_shift [E', 3], edge_x [E', 2, 5, 5]
       site_anchor_index [M, 3], site_pair_edge_index [M, 3, 2], energy [M]
+      edge_geom [E', n_rbf] or None when edge_geometry='none'
 
     ``site_pair_edge_index`` refers to post-cutoff edge ids, so it is only
     well-defined when the anchor bonds survive the cutoff; keep
@@ -293,17 +347,40 @@ def build_graph(record, spin_repr: str = "avg_spin", tau_H: float = 0.0,
     else:
         raise ValueError(f"unknown spin_repr {spin_repr}")
 
+    edge_geom, edge_distance, edge_vec = edge_geometry_features(
+        record,
+        topology["edge_index"],
+        topology["edge_shift"],
+        mode=edge_geometry,
+        rbf_cutoff=geometry_rbf_cutoff,
+        n_rbf=geometry_n_rbf,
+        smooth_cutoff=geometry_smooth_cutoff,
+    )
+
+    anchor_mask = getattr(record, "site_anchor_mask", None)
+    if anchor_mask is None:
+        anchor_mask = np.ones(record.site_anchor_index.shape, dtype=bool)
+    pair_mask = np.stack([
+        anchor_mask[:, a] & anchor_mask[:, b] for a, b in ANCHOR_PAIRS
+    ], axis=1)
+
     return {
         "node_x": node_x.astype(np.float32),
         "edge_index": topology["edge_index"],
         "edge_shift": topology["edge_shift"],
         "edge_x": edge_x.astype(np.float32),
+        "edge_geom": edge_geom,
+        "edge_distance": edge_distance,
+        "edge_vec": edge_vec,
         "site_anchor_index": record.site_anchor_index.astype(np.int64),
+        "site_anchor_mask": anchor_mask,
+        "site_pair_mask": pair_mask,
         "site_pair_edge_index": site_pair_edge_index(
             topology["edge_index"],
             topology["edge_shift"],
             record.site_anchor_index,
             record.site_pair_shift,
+            anchor_mask,
         ),
         "energy": record.energy.astype(np.float32),
         "n_edges_kept": topology["n_edges_kept"],

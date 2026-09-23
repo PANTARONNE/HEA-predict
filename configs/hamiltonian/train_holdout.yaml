@@ -5,7 +5,7 @@
 defaults: supervised_base.yaml
 
 data:
-  root: datasets/HamN_p13
+  root: datasets/HamN_p123
 
 stage: supervised_holdout
 

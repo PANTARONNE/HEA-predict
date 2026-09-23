@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 from heaPredict.train.holdout import run_holdout
-from heaPredict.utils.config import load_config
+from heaPredict.utils.config import apply_overrides, load_config
 from heaPredict.utils.seed import set_seed
 
 
@@ -19,9 +19,16 @@ def main():
         default=None,
         help="override supervised.pretrained_ckpt",
     )
+    ap.add_argument(
+        "--set",
+        dest="overrides",
+        action="append",
+        metavar="KEY.PATH=VALUE",
+        help="override an existing config value; repeatable",
+    )
     args = ap.parse_args()
 
-    cfg = load_config(args.config)
+    cfg = apply_overrides(load_config(args.config), args.overrides)
     if args.pretrained_ckpt:
         cfg["supervised"]["pretrained_ckpt"] = args.pretrained_ckpt
     set_seed(cfg["seed"])

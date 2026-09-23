@@ -1,0 +1,15 @@
+# CONTROL GROUP: no message passing. The head sees only the three anchors'
+# own encoded onsite blocks. Any message-passing model that fails to beat this
+# row by more than the 0.02 eV significance threshold is not earning its
+# graph. The MPNN has no parameters, so there is nothing to pretrain: run from
+# scratch only, and compare against the scratch residual row.
+# Differs from train_holdout.yaml only in model.mpnn.
+
+defaults: train_holdout.yaml
+
+model:
+  mpnn:
+    type: no_mp
+
+wandb:
+  tags: [supervised, regression, holdout, node-only, arch-no_mp, control]

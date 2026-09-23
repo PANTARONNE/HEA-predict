@@ -16,11 +16,22 @@ data:
 graph:
   # up/down -> avg/spin channel transform
   spin_repr: avg_spin        # [avg_spin | up_down]
-  # Hamiltonian cutoff on inter-atomic Frobenius strength s_ij
-  tau_H_quantile: 0.0        # quantile of nonzero s_ij used as tau_H (0 = keep all edges)
+  # Hamiltonian cutoff on inter-atomic Frobenius strength s_ij.
+  # NOTE: 0.0 does NOT keep all edges -- it only disables the strength
+  # threshold. k_max is the binding cutoff here: raw out-degree is ~19 (median,
+  # up to 30), so k_max=12 still drops ~45% of the directed edges.
+  tau_H_quantile: 0.0        # quantile of nonzero s_ij used as tau_H (0 = no strength threshold)
   k_min: 3
   k_max: 12
   keep_reverse_pairs: true   # (i,j,R) and (j,i,-R) filtered together
+  # Optional geometric edge features on the same Hamiltonian topology.
+  # 'none' keeps the electronic-only design; 'rbf' adds Gaussian distance
+  # features. Distance is complementary rather than redundant: within the
+  # nearest shell corr(d, s_ij) is only -0.27 and s_ij varies 20x at fixed d.
+  edge_geometry: none        # [none | rbf]
+  geometry_rbf_cutoff: 7.5   # A; longest measured kept edge is 7.21 A
+  geometry_n_rbf: 50
+  geometry_smooth_cutoff: true
 
 normalize:
   # Statistics computed on TRAIN fold only, saved with checkpoint.
@@ -38,6 +49,7 @@ model:
     aggregation: sum
     dropout: 0.1
     norm: layernorm
+    norm_position: post       # [post | pre]; pre adds a final normalization
   # site pooling over the 3 anchor atoms
   pool: sum_max              # [sum | mean | sum_max]
   # additionally read out the 3 anchor-anchor bonds (H_ij) at the site

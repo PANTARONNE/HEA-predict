@@ -23,7 +23,7 @@ from heaPredict.data.splits import slab_grouped_kfold
 from heaPredict.graph.hamiltonian import resolve_tau_from_quantile
 from heaPredict.ssl.pretrain_model import SSLModel
 from heaPredict.train.pretrain import pretrain
-from heaPredict.utils.config import load_config
+from heaPredict.utils.config import apply_overrides, load_config
 from heaPredict.utils.seed import set_seed
 from heaPredict.utils.wandb_utils import WandbRun
 
@@ -34,9 +34,12 @@ def main():
     ap.add_argument("--out", default="runs/hamiltonian/pretrain_backbone.pt")
     ap.add_argument("--fold", type=int, default=None,
                     help="if set, pretrain only on this fold's TRAIN slabs")
+    ap.add_argument("--set", dest="overrides", action="append",
+                    metavar="KEY.PATH=VALUE",
+                    help="override an existing config value; repeatable")
     args = ap.parse_args()
 
-    cfg = load_config(args.config)
+    cfg = apply_overrides(load_config(args.config), args.overrides)
     set_seed(cfg["seed"])
     device = torch.device(cfg["runtime"]["device"]
                           if torch.cuda.is_available() else "cpu")

@@ -1,5 +1,9 @@
 # Self-supervised pretraining aligned to the deterministic supervised 80/10/10
 # split used by train_holdout.yaml.
+#
+# STALE PATH: datasets/Ham_p13 no longer exists, so this file is not runnable
+# as-is. It is kept because historical checkpoints record it as provenance.
+# New experiments use pretrain_holdout_p123.yaml (same settings, Ham_p123).
 
 defaults: pretrain_base.yaml
 

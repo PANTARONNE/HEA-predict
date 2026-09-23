@@ -1,0 +1,14 @@
+# SSL backbone for the pna (Track E) comparison row.
+# Differs from pretrain_holdout_edge_p123.yaml only in model.mpnn.
+
+defaults: pretrain_holdout_edge_p123.yaml
+
+model:
+  mpnn:
+    type: pna
+    edge_update: true
+    use_edge_shift: true
+    avg_degree: 11.0
+
+wandb:
+  tags: [pretrain, mhm, spin, holdout, p123, edge-update, arch-pna]

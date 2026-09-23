@@ -1,0 +1,17 @@
+# Architecture comparison row: PNA multi-aggregator (mean/max/min/std x degree
+# scalers) with contextual edge updates (Track E). Heaviest candidate -- report
+# its parameter count next to its MAE. Differs from train_holdout_pair.yaml
+# only in model.mpnn.
+
+defaults: train_holdout_pair.yaml
+
+model:
+  mpnn:
+    type: pna
+    edge_update: true
+    use_edge_shift: true
+    # Reference degree for the scalers: measured median post-cutoff in-degree.
+    avg_degree: 11.0
+
+wandb:
+  tags: [supervised, regression, holdout, edge-update, pair-readout, arch-pna]

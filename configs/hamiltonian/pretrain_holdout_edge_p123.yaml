@@ -1,0 +1,22 @@
+# Edge-updating (Track E) holdout SSL on the Ham_p123 corpus.
+#
+# Replaces pretrain_holdout_edge.yaml (its datasets/Ham_p13 path no longer
+# exists). Inherits the edge decoder, pairwise corruption, Hermitian and
+# spin-edge terms; only the corpus changes. Architecture comparison rows
+# override model.mpnn on top of this file via --set or a child config.
+#
+# Track E requires an MPNN with updates_edges=True: residual_edge, gatedgcn,
+# megnet, or cgcnn/pna with edge_update=true.
+
+defaults: pretrain_holdout_edge.yaml
+
+data:
+  root: datasets/Ham_p123
+  ssl_root: datasets/Ham_p123
+  supervised_root: datasets/HamN_p123
+
+split:
+  seed: 42
+
+wandb:
+  tags: [pretrain, mhm, spin, holdout, edge-update, hermitian, p123]

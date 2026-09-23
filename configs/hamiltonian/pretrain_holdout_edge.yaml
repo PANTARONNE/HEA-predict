@@ -1,4 +1,8 @@
 # Holdout Hamiltonian SSL with contextual edge updates.
+#
+# STALE PATH: inherits datasets/Ham_p13 from pretrain_holdout.yaml, which no
+# longer exists. Kept for checkpoint provenance; new experiments use
+# pretrain_holdout_edge_p123.yaml.
 
 defaults: pretrain_holdout.yaml
 

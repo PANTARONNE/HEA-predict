@@ -1,0 +1,13 @@
+# SSL backbone for the cgcnn (Track E) comparison row.
+# Differs from pretrain_holdout_edge_p123.yaml only in model.mpnn.
+
+defaults: pretrain_holdout_edge_p123.yaml
+
+model:
+  mpnn:
+    type: cgcnn
+    edge_update: true
+    use_edge_shift: true
+
+wandb:
+  tags: [pretrain, mhm, spin, holdout, p123, edge-update, arch-cgcnn]

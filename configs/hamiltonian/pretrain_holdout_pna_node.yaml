@@ -1,0 +1,13 @@
+# SSL backbone for the pna node-only (Track N) comparison row.
+# Differs from pretrain_holdout_p123.yaml only in model.mpnn.
+
+defaults: pretrain_holdout_p123.yaml
+
+model:
+  mpnn:
+    type: pna
+    edge_update: false
+    avg_degree: 11.0
+
+wandb:
+  tags: [pretrain, mhm, spin, holdout, p123, node-only, arch-pna]

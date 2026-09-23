@@ -46,3 +46,38 @@ def get(cfg: dict, dotted_key: str, default: Any = None) -> Any:
             return default
         node = node[part]
     return node
+
+
+def set_by_dotted_key(cfg: dict, dotted_key: str, value: Any) -> None:
+    """Overwrite an EXISTING nested value via a dotted key, e.g. 'optim.lr'.
+
+    The key must already resolve, so a typo raises instead of silently adding a
+    setting the code never reads. This is the inverse of ``get``.
+    """
+    parts = dotted_key.split(".")
+    node: Any = cfg
+    for depth, part in enumerate(parts[:-1]):
+        if not isinstance(node, dict) or part not in node:
+            raise KeyError(
+                f"unknown config path {dotted_key!r}: "
+                f"{'.'.join(parts[:depth + 1])!r} does not exist"
+            )
+        node = node[part]
+    leaf = parts[-1]
+    if not isinstance(node, dict) or leaf not in node:
+        raise KeyError(f"unknown config path {dotted_key!r}")
+    node[leaf] = value
+
+
+def apply_overrides(cfg: dict, overrides: list[str] | None) -> dict:
+    """Apply ``key.path=value`` CLI overrides in place and return the config.
+
+    Values are parsed as YAML so ``3`` becomes an int, ``true`` a bool and
+    ``rbf`` a string, matching how the same value would read from a YAML file.
+    """
+    for item in overrides or []:
+        key, separator, raw = item.partition("=")
+        if not separator:
+            raise ValueError(f"--set expects key.path=value, got {item!r}")
+        set_by_dotted_key(cfg, key.strip(), yaml.safe_load(raw))
+    return cfg

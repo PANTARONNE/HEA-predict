@@ -7,6 +7,7 @@ be able to overfit a tiny subset, proving the data/mask/gradient path is wired.
 from __future__ import annotations
 
 import itertools
+import re
 from pathlib import Path
 
 import numpy as np
@@ -178,7 +179,7 @@ def test_ssl_masks_and_forward():
     edge_update_gradients = [
         parameter.grad
         for name, parameter in model.backbone.mpnn.named_parameters()
-        if "edge_upd" in name
+        if "edge_block" in name
     ]
     assert edge_update_gradients
     assert all(gradient is not None for gradient in edge_update_gradients)
@@ -207,7 +208,7 @@ def test_spin_edge_consistency_is_active_and_differentiable():
     edge_update_gradients = [
         parameter.grad
         for name, parameter in model.backbone.mpnn.named_parameters()
-        if "edge_upd" in name
+        if "edge_block" in name
     ]
     assert edge_update_gradients
     assert all(gradient is not None for gradient in edge_update_gradients)
@@ -260,27 +261,112 @@ def test_hermitian_pair_loss_detects_reverse_edge_inconsistency():
     assert _hermitian_pair_loss(predictions, pair_index).item() > 0.0
 
 
+def _overfit_mae(cfg, dataset, standardizer, epochs=400):
+    loader = DataLoader(dataset, batch_size=2, shuffle=True)
+    torch.manual_seed(0)
+    model = EnergyModel(cfg)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    model.train()
+    for _ in range(epochs):
+        for batch in loader:
+            opt.zero_grad()
+            loss = torch.nn.functional.mse_loss(model(batch), batch.y)
+            loss.backward()
+            opt.step()
+    model.eval()
+    with torch.no_grad():
+        batch = next(iter(DataLoader(dataset, batch_size=2, shuffle=False)))
+        pred_eV = standardizer.inverse_energy(model(batch).numpy())
+        true_eV = batch.y_raw.numpy()
+    return np.abs(pred_eV - true_eV).mean(), true_eV.std()
+
+
 def test_overfit_tiny_subset():
     """The gate test: overfit 2 slabs, train MAE should drop well below label std."""
     ds, std = _small_dataset(2)
-    loader = DataLoader(ds, batch_size=2, shuffle=True)
-    torch.manual_seed(0)
-    model = EnergyModel(CFG)
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
-    model.train()
-    for _ in range(400):
-        for batch in loader:
-            opt.zero_grad()
-            pred = model(batch)
-            loss = torch.nn.functional.mse_loss(pred, batch.y)
-            loss.backward()
-            opt.step()
-    # evaluate in eV
-    model.eval()
-    with torch.no_grad():
-        batch = next(iter(DataLoader(ds, batch_size=2, shuffle=False)))
-        pred_eV = std.inverse_energy(model(batch).numpy())
-        true_eV = batch.y_raw.numpy()
-    mae = np.abs(pred_eV - true_eV).mean()
-    label_std = true_eV.std()
+    mae, label_std = _overfit_mae(CFG, ds, std)
     assert mae < 0.3 * label_std, f"overfit MAE {mae:.4f} vs label std {label_std:.4f}"
+
+
+# Every candidate that carries parameters must clear the same gate; 'no_mp' is
+# excluded by design, since a model with no message passing is not expected to
+# fit the site-to-site variation that carries 68% of the label variance.
+@pytest.mark.parametrize(
+    "mpnn_type,edge_update",
+    [
+        ("cgcnn", True),
+        ("gatedgcn", True),
+        ("megnet", True),
+        ("pna", True),
+        ("cgcnn", False),
+        ("pna", False),
+    ],
+)
+def test_new_architectures_can_overfit_tiny_subset(mpnn_type, edge_update):
+    cfg = _pair_readout_cfg() if edge_update else load_config(
+        Path(__file__).resolve().parents[2]
+        / "configs" / "hamiltonian" / "train_cv.yaml"
+    )
+    cfg["graph"]["tau_H_quantile"] = 0.0
+    cfg["model"]["mpnn"] = {
+        **cfg["model"]["mpnn"],
+        "type": mpnn_type,
+        "edge_update": edge_update,
+    }
+    ds = SlabDataset(discover_slabs(ROOT, True)[:2], cfg, tau_H=0.0)
+    std = Standardizer.fit(ds.graphs, eps=1e-6)
+    ds.set_standardizer(std)
+    mae, label_std = _overfit_mae(cfg, ds, std)
+    assert mae < 0.3 * label_std, (
+        f"{mpnn_type} (edge_update={edge_update}) overfit MAE {mae:.4f} "
+        f"vs label std {label_std:.4f}"
+    )
+
+
+def test_no_mp_forward_runs_without_parameters():
+    """The control group must still produce finite site predictions."""
+    cfg = load_config(
+        Path(__file__).resolve().parents[2]
+        / "configs" / "hamiltonian" / "train_cv.yaml"
+    )
+    cfg["graph"]["tau_H_quantile"] = 0.0
+    cfg["model"]["mpnn"] = {**cfg["model"]["mpnn"], "type": "no_mp"}
+    ds, _ = _small_dataset(2)
+    model = EnergyModel(cfg)
+    assert sum(p.numel() for p in model.backbone.mpnn.parameters()) == 0
+    batch = next(iter(DataLoader(ds, batch_size=2, shuffle=False)))
+    out = model(batch)
+    assert out.shape == batch.y.shape
+    assert torch.isfinite(out).all()
+
+
+# ---- checkpoint compatibility across the shared-layers refactor ----
+
+_EDGE_COMP = Path(__file__).resolve().parents[2] / "runs" / "hamiltonian" / "edge_comp"
+
+
+@pytest.mark.parametrize(
+    "ckpt_name,config_name",
+    [
+        ("pretrain0.pt", "train_holdout.yaml"),            # legacy residual layout
+        ("pretrain_edge.pt", "train_holdout_pair.yaml"),   # legacy residual_edge layout
+    ],
+)
+def test_legacy_checkpoints_still_load_strictly(ckpt_name, config_name):
+    """The refactor renamed submodules but not the math; historical backbones
+    must load with strict=True so no parameter is silently left random."""
+    path = _EDGE_COMP / ckpt_name
+    if not path.exists():
+        pytest.skip(f"{path} not available")
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    cfg = load_config(
+        Path(__file__).resolve().parents[2] / "configs" / "hamiltonian" / config_name
+    )
+    cfg["model"]["mpnn"]["num_layers"] = state["cfg"]["model"]["mpnn"]["num_layers"]
+    model = EnergyModel(cfg)
+    # legacy names must be present so this test actually exercises migration
+    assert any(".edge_upd." in k or re.search(r"layers\.\d+\.norm\.", k)
+               for k in state["backbone"]), "checkpoint is not in the legacy layout"
+    model.backbone.load_state_dict(state["backbone"], strict=True)
+    # idempotent: re-saving and re-loading in the new layout is a no-op
+    model.backbone.load_state_dict(model.backbone.state_dict(), strict=True)

@@ -186,3 +186,59 @@ def test_shared_topology_is_exactly_the_one_used_by_build_graph():
     assert np.array_equal(topology["edge_index"], graph["edge_index"])
     assert np.array_equal(topology["edge_shift"], graph["edge_shift"])
     assert topology["n_edges_kept"] == graph["n_edges_kept"]
+
+
+# ---- optional edge geometry (graph.edge_geometry) ----
+
+def _sitless_slab():
+    """A pretraining-only slab with no metadata/fcc_sites.jsonl."""
+    for d in discover_slabs(PRETRAIN_ROOT, require_site_metadata=False):
+        if not (d / "metadata" / "fcc_sites.jsonl").exists():
+            return d
+    pytest.skip("no site-less slab available in the SSL corpus")
+
+
+def test_geometry_is_read_even_without_site_metadata():
+    """SSL-only slabs must still carry cell and positions; otherwise the
+    geometry axis silently disappears from pretraining, where >90% of the
+    Ham_p123 corpus has no site metadata."""
+    rec = read_slab(_sitless_slab(), allow_missing_site_metadata=True)
+    assert rec.n_sites == 0
+    assert rec.cell.shape == (3, 3) and np.abs(rec.cell).sum() > 0
+    assert rec.fractional_positions.shape == (rec.n_nodes, 3)
+    g = build_graph(rec, tau_H=0.0, k_min=3, k_max=12, edge_geometry="rbf",
+                    geometry_rbf_cutoff=7.5, geometry_n_rbf=50)
+    assert g["edge_geom"].shape == (g["edge_index"].shape[1], 50)
+    assert g["edge_vec"].shape == (g["edge_index"].shape[1], 3)
+    assert g["edge_geom"].any(), "RBF features are all zero"
+
+
+def test_geometry_default_is_off_and_distances_are_physical():
+    rec = read_slab(_first_slab())
+    g_off = build_graph(rec, tau_H=0.0, k_min=3, k_max=12)
+    assert g_off["edge_geom"] is None and g_off["edge_vec"] is None
+    g_on = build_graph(rec, tau_H=0.0, k_min=3, k_max=12, edge_geometry="rbf")
+    d = g_on["edge_distance"]
+    assert np.isfinite(d).all()
+    # FCC(111) nearest neighbours sit around 2.5 A; kept edges never exceed
+    # the 7.5 A RBF support measured on this dataset.
+    assert 2.0 < d.min() < 3.2
+    assert d.max() < 7.5
+    assert np.allclose(np.linalg.norm(g_on["edge_vec"], axis=1), d, atol=1e-5)
+    with pytest.raises(ValueError, match="edge_geometry"):
+        build_graph(rec, tau_H=0.0, k_min=3, k_max=12, edge_geometry="angles")
+
+
+def test_geometry_respects_hermitian_pair_symmetry():
+    """(i,j,R) and (j,i,-R) are the same physical bond: equal length, opposite vector."""
+    rec = read_slab(_first_slab())
+    g = build_graph(rec, tau_H=0.0, k_min=3, k_max=12, edge_geometry="rbf")
+    keys = _pair_key(g["edge_index"], g["edge_shift"])
+    by_key: dict = {}
+    for e, k in enumerate(keys):
+        by_key.setdefault(k, []).append(e)
+    for es in by_key.values():
+        if len(es) == 2:
+            a, b = es
+            assert np.isclose(g["edge_distance"][a], g["edge_distance"][b], atol=1e-5)
+            assert np.allclose(g["edge_vec"][a], -g["edge_vec"][b], atol=1e-5)

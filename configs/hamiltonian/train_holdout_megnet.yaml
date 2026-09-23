@@ -1,0 +1,13 @@
+# Architecture comparison row: MEGNet edge -> node -> global update with a
+# per-slab global state u (Track E). Targets the 32% of label variance that
+# sits between slabs. Differs from train_holdout_pair.yaml only in model.mpnn.
+
+defaults: train_holdout_pair.yaml
+
+model:
+  mpnn:
+    type: megnet
+    use_edge_shift: true
+
+wandb:
+  tags: [supervised, regression, holdout, edge-update, pair-readout, arch-megnet]

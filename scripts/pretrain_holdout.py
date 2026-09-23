@@ -23,7 +23,7 @@ from heaPredict.data.splits import build_holdout_split
 from heaPredict.graph.hamiltonian import resolve_tau_from_quantile
 from heaPredict.ssl.pretrain_model import SSLModel
 from heaPredict.train.pretrain import pretrain
-from heaPredict.utils.config import load_config
+from heaPredict.utils.config import apply_overrides, load_config
 from heaPredict.utils.seed import set_seed
 from heaPredict.utils.wandb_utils import WandbRun
 
@@ -41,9 +41,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/hamiltonian/pretrain_holdout.yaml")
     ap.add_argument("--out", default="runs/hamiltonian/pretrain_holdout_backbone.pt")
+    ap.add_argument("--set", dest="overrides", action="append",
+                    metavar="KEY.PATH=VALUE",
+                    help="override an existing config value; repeatable")
     args = ap.parse_args()
 
-    cfg = load_config(args.config)
+    cfg = apply_overrides(load_config(args.config), args.overrides)
     split_cfg = cfg["split"]
     if split_cfg.get("scheme") != "slab_grouped_holdout":
         raise ValueError(

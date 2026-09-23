@@ -1,0 +1,12 @@
+# SSL backbone for the megnet (Track E) comparison row.
+# Differs from pretrain_holdout_edge_p123.yaml only in model.mpnn.
+
+defaults: pretrain_holdout_edge_p123.yaml
+
+model:
+  mpnn:
+    type: megnet
+    use_edge_shift: true
+
+wandb:
+  tags: [pretrain, mhm, spin, holdout, p123, edge-update, arch-megnet]

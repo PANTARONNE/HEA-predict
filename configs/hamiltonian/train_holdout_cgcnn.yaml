@@ -1,0 +1,14 @@
+# Architecture comparison row: CGCNN gated convolution with contextual edge
+# updates (Track E). Differs from train_holdout_pair.yaml only in model.mpnn.
+# Depth / geometry sweeps go through --set, not extra files.
+
+defaults: train_holdout_pair.yaml
+
+model:
+  mpnn:
+    type: cgcnn
+    edge_update: true
+    use_edge_shift: true
+
+wandb:
+  tags: [supervised, regression, holdout, edge-update, pair-readout, arch-cgcnn]

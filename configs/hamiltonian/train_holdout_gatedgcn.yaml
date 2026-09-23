@@ -1,0 +1,13 @@
+# Architecture comparison row: GatedGCN, the edge-gated convolution ALIGNN is
+# built from (Track E; edge states are intrinsic to the mechanism).
+# Differs from train_holdout_pair.yaml only in model.mpnn.
+
+defaults: train_holdout_pair.yaml
+
+model:
+  mpnn:
+    type: gatedgcn
+    use_edge_shift: true
+
+wandb:
+  tags: [supervised, regression, holdout, edge-update, pair-readout, arch-gatedgcn]

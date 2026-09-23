@@ -1,0 +1,13 @@
+# Architecture comparison row: PNA multi-aggregator, node-only (Track N).
+# Differs from train_holdout.yaml only in model.mpnn.
+
+defaults: train_holdout.yaml
+
+model:
+  mpnn:
+    type: pna
+    edge_update: false
+    avg_degree: 11.0
+
+wandb:
+  tags: [supervised, regression, holdout, node-only, arch-pna]

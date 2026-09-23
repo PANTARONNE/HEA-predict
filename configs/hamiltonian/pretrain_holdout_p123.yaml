@@ -1,0 +1,22 @@
+# Node-only (Track N) holdout SSL on the Ham_p123 corpus.
+#
+# Replaces pretrain_holdout.yaml, whose datasets/Ham_p13 path no longer exists.
+# Ham_p123 holds 590 slabs, of which only 38 carry site metadata; the reader
+# derives cell/positions for every slab regardless, so graph.edge_geometry=rbf
+# reaches the full pretraining corpus and not just the labelled minority.
+#
+# supervised_root and split.seed must match train_holdout.yaml, otherwise the
+# downstream leakage guard rejects the checkpoint.
+
+defaults: pretrain_holdout.yaml
+
+data:
+  root: datasets/Ham_p123
+  ssl_root: datasets/Ham_p123
+  supervised_root: datasets/HamN_p123
+
+split:
+  seed: 42
+
+wandb:
+  tags: [pretrain, mhm, spin, holdout, p123]

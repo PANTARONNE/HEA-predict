@@ -9,13 +9,15 @@ The npz produced upstream already contains energy-aligned graph tensors:
     surface_atom_ids[N]            atom_id strings, index-aligned with node_h
     ...plus metadata scalars (units, orbital order, fermi energy, qc_status).
 
-Site anchors: fcc_sites.jsonl gives each site's `top_atom_ids` (3 atom_id
+Site anchors: fcc_sites.jsonl gives each site's `top_atom_ids` (2 or 3 atom_id
 strings), which map directly into surface_atom_ids -> node index in [0, N).
 A hollow triangle may wrap across the periodic boundary, so each of its three
 bonds also needs a cell translation. `site_pair_shift[m, p]` is the in-plane
 integer translation of the closest periodic image for bond p of site m, in
 `ANCHOR_PAIRS` order and in the same convention as npz `edge_shift`: an edge
 (i, j, R) couples atom i in the home cell to atom j translated by R.
+Two-anchor sites use only the (0, 1) bond; the third anchor and remaining bond
+slots are padding and excluded via explicit masks throughout the readout.
 
 Two things this derivation must NOT do. It cannot use the site's own
 `frac_x`/`frac_y`, which disagree with `positions` for roughly half the sites.
@@ -49,11 +51,19 @@ class SlabRecord:
     edge_shift: np.ndarray        # [E, 3]
     edge_h: np.ndarray            # [E, 2, 5, 5] up/down
     surface_atom_ids: list[str]   # node IDs, index-aligned with node_h
-    site_anchor_index: np.ndarray  # [M, 3] node indices in [0, N)
+    site_anchor_index: np.ndarray  # [M, 3], padded slots excluded by site_anchor_mask
     site_pair_shift: np.ndarray   # [M, 3, 3] cell translation per bond (ANCHOR_PAIRS)
     energy: np.ndarray            # [M] finite eV labels
+    # Geometry is read for EVERY slab, including SSL-only ones without site
+    # metadata, so the optional edge-distance features are available during
+    # pretraining as well as finetuning.
+    cell: np.ndarray = field(default_factory=lambda: np.zeros((3, 3)))
+    fractional_positions: np.ndarray = field(
+        default_factory=lambda: np.zeros((0, 3))
+    )
     site_ids: list[str] = field(default_factory=list)
     meta: dict = field(default_factory=dict)
+    site_anchor_mask: np.ndarray | None = None  # [M, 3]; None means all three valid
 
     @property
     def n_nodes(self) -> int:
@@ -90,7 +100,7 @@ def _minimum_image_shift(frac_delta: np.ndarray, cell: np.ndarray) -> np.ndarray
 def _derive_pair_shifts(nodes: list[int], surface_frac: np.ndarray,
                         cell: np.ndarray, edge_keys: set,
                         slab_id: str, site_id: str) -> tuple[np.ndarray, float]:
-    """Cell translation of each of the site's three bonds, as [3, 3] integers.
+    """Cell translations of valid site bonds, padded to [3, 3] integers.
 
     Every resulting bond must exist in the Hamiltonian edge list together with
     its Hermitian partner, which is what turns the geometric derivation into a
@@ -103,6 +113,8 @@ def _derive_pair_shifts(nodes: list[int], surface_frac: np.ndarray,
     shifts = np.zeros((3, 3), dtype=np.int64)
     longest = 0.0
     for p, (a, b) in enumerate(ANCHOR_PAIRS):
+        if b >= len(nodes):
+            continue  # two-anchor sites have only the (0, 1) bond
         u, v = nodes[a], nodes[b]
         offset = _minimum_image_shift(surface_frac[v] - surface_frac[u], cell)
         R = tuple(int(x) for x in offset)
@@ -179,29 +191,33 @@ def read_slab(
     sites = _load_sites(
         slab_dir, allow_missing_site_metadata=allow_missing_site_metadata
     )
-    cell, surface_frac, edge_keys = None, None, None
+    # Geometry is derived unconditionally: SSL-only slabs have no
+    # metadata/fcc_sites.jsonl but still need cell and fractional positions for
+    # the optional edge-distance features.
+    cell = np.asarray(z["cell"], dtype=np.float64)
+    positions = np.asarray(z["positions"], dtype=np.float64)
+    surface_global = np.asarray(z["surface_global_indices"]).astype(int)
+    surface_frac = (positions @ np.linalg.inv(cell))[surface_global]  # [N, 3]
+    edge_keys = None
     if sites:
-        cell = np.asarray(z["cell"], dtype=np.float64)
-        positions = np.asarray(z["positions"], dtype=np.float64)
-        surface_global = np.asarray(z["surface_global_indices"]).astype(int)
-        surface_frac = (positions @ np.linalg.inv(cell))[surface_global]  # [N, 3]
         edge_keys = {
             (int(edge_index[0, e]), int(edge_index[1, e]),
              tuple(int(x) for x in edge_shift[e]))
             for e in range(edge_index.shape[1])
         }
     anchors, pair_shifts, energies, kept_site_ids = [], [], [], []
+    anchor_masks = []
     longest_anchor_bond = 0.0
     for s in sites:
         site_id = s["site_id"]
         top_ids = s["top_atom_ids"]
-        if len(top_ids) != 3:
-            raise ValueError(f"{slab_id}/{site_id}: expected 3 anchors, got {len(top_ids)}")
+        if len(top_ids) not in (2, 3):
+            raise ValueError(f"{slab_id}/{site_id}: expected 2 or 3 anchors, got {len(top_ids)}")
         try:
             idx = [id_to_node[a] for a in top_ids]
         except KeyError as e:
             raise ValueError(f"{slab_id}/{site_id}: anchor {e} not in surface_atom_ids")
-        if len(set(idx)) != 3:
+        if len(set(idx)) != len(idx):
             raise ValueError(f"{slab_id}/{site_id}: anchors not distinct: {idx}")
         shifts, bond_length = _derive_pair_shifts(
             idx, surface_frac, cell, edge_keys, slab_id, site_id
@@ -211,7 +227,10 @@ def read_slab(
         e = _load_energy(slab_dir, adsorbate, site_id, energy_key)
         if drop_nonfinite_labels and not _is_finite_number(e):
             continue
-        anchors.append(idx)
+        # Keep fixed shapes for mixed-site batches and existing readout widths.
+        # Padding uses a valid node index, but never contributes to pooling.
+        anchor_masks.append([True] * len(idx) + [False] * (3 - len(idx)))
+        anchors.append(idx + [idx[0]] * (3 - len(idx)))
         pair_shifts.append(shifts)
         energies.append(float(e) if _is_finite_number(e) else float("nan"))
         kept_site_ids.append(site_id)
@@ -237,8 +256,11 @@ def read_slab(
         site_anchor_index=np.asarray(anchors, dtype=np.int64).reshape(-1, 3),
         site_pair_shift=np.asarray(pair_shifts, dtype=np.int64).reshape(-1, 3, 3),
         energy=np.asarray(energies, dtype=np.float64).reshape(-1),
+        cell=cell,
+        fractional_positions=surface_frac,
         site_ids=kept_site_ids,
         meta=meta,
+        site_anchor_mask=np.asarray(anchor_masks, dtype=bool).reshape(-1, 3),
     )
 
 

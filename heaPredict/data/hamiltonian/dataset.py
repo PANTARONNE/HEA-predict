@@ -2,7 +2,7 @@
 
 Each slab is one graph sample. Sites (with finite labels) are attached as
 per-graph attributes: site_anchor_index [M, 3] and y [M]. During pooling the
-model gathers the 3 anchor node embeddings per site.
+model pools the 2 or 3 valid anchor nodes, excluding masked padding.
 """
 from __future__ import annotations
 
@@ -61,7 +61,23 @@ def graph_to_data(g: dict, slab_id: str, standardizer=None) -> Data:
     )
     data.num_nodes = N
     data.edge_shift = torch.from_numpy(g["edge_shift"])
+    if g.get("edge_geom") is not None:
+        # [E, n_rbf] bounded RBF features; left in native scale like the
+        # coordinate variant, so they never share the per-matrix-element
+        # Hamiltonian statistics.
+        data.edge_geom = torch.from_numpy(g["edge_geom"].astype(np.float32))
+        data.edge_distance = torch.from_numpy(
+            g["edge_distance"].astype(np.float32)
+        )
+        # Raw displacement vectors, needed only by equivariant architectures.
+        data.edge_vec = torch.from_numpy(g["edge_vec"].astype(np.float32))
     data.site_anchor_index = torch.from_numpy(g["site_anchor_index"])   # [M, 3]
+    data.site_anchor_mask = torch.from_numpy(g.get(
+        "site_anchor_mask", np.ones(g["site_anchor_index"].shape, dtype=bool)
+    ))
+    data.site_pair_mask = torch.from_numpy(g.get(
+        "site_pair_mask", np.ones(g["site_anchor_index"].shape, dtype=bool)
+    ))
     data.site_pair_edge_index = torch.from_numpy(
         g["site_pair_edge_index"]
     )                                                                   # [M, 3, 2]
@@ -104,6 +120,12 @@ class SlabDataset(Dataset):
                 k_min=gcfg["k_min"],
                 k_max=gcfg["k_max"],
                 keep_reverse_pairs=gcfg["keep_reverse_pairs"],
+                edge_geometry=gcfg.get("edge_geometry", "none"),
+                geometry_rbf_cutoff=float(gcfg.get("geometry_rbf_cutoff", 7.5)),
+                geometry_n_rbf=int(gcfg.get("geometry_n_rbf", 50)),
+                geometry_smooth_cutoff=bool(
+                    gcfg.get("geometry_smooth_cutoff", True)
+                ),
             )
             self.records.append(rec)
             self.slab_ids.append(rec.slab_id)

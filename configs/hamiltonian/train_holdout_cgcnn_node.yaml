@@ -1,0 +1,13 @@
+# Architecture comparison row: CGCNN gated convolution, node-only (Track N).
+# Compare against train_holdout.yaml (residual @ Track N), never against the
+# sym_sum rows. Differs from train_holdout.yaml only in model.mpnn.
+
+defaults: train_holdout.yaml
+
+model:
+  mpnn:
+    type: cgcnn
+    edge_update: false
+
+wandb:
+  tags: [supervised, regression, holdout, node-only, arch-cgcnn]

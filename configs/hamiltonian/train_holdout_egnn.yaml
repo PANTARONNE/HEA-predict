@@ -1,0 +1,22 @@
+# NEGATIVE CONTROL: EGNN equivariant message passing, node-only (Track N).
+#
+# Every slab in this dataset shares one crystal orientation (a along +x,
+# a-b angle 60.000 +- 0.000 deg), so equivariance has no rotational variation
+# to absorb and is expected to buy nothing. This row exists to turn that
+# expectation into a measurement. Requires graph.edge_geometry=rbf for the
+# displacement vectors, so it differs from train_holdout.yaml in model.mpnn
+# AND graph.edge_geometry -- compare it against a residual row run with
+# --set graph.edge_geometry=rbf, not against the plain baseline.
+
+defaults: train_holdout.yaml
+
+graph:
+  edge_geometry: rbf
+
+model:
+  mpnn:
+    type: egnn
+    edge_update: false
+
+wandb:
+  tags: [supervised, regression, holdout, node-only, geometry, arch-egnn, negative-control]

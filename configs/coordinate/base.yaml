@@ -46,6 +46,7 @@ model:
     aggregation: sum
     dropout: 0.1
     norm: layernorm
+    norm_position: post       # [post | pre]; shared MPNN/CLI configuration
   pool: sum_max
 
 optim:

@@ -143,14 +143,16 @@ class SSLModel(nn.Module):
             edge_apply_tok, e_corrupt = corrupt_inputs(
                 data.edge_attr, edge_mask, self.cfg["ssl"], generator)
 
-        x0 = self.backbone.node_encoder(x_corrupt, mask=node_apply_tok)
-        e0 = self.backbone.edge_encoder(e_corrupt, mask=edge_apply_tok)
+        x0, e0 = self.backbone.encode(
+            data, node_mask=node_apply_tok, edge_mask=edge_apply_tok,
+            node_features=x_corrupt, edge_features=e_corrupt,
+        )
         x, edge_final = self.backbone.mpnn(
             x0,
             data.edge_index,
             e0,
-            edge_shift=data.edge_shift,
             return_edge_embeddings=True,
+            **self.backbone.mpnn_inputs(data),
         )
 
         losses = {}
